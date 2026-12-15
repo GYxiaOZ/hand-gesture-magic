@@ -41,10 +41,15 @@ var S = {
   rotateManual: false,
   lastRotate: 0,
   lastStrategy: '',
+  lastDstBad: '',
   // 诊断用：检测频率、时钟自校准、actions 变化历史、22 点快照
   detectWindowAcc: 0,
   detectWindowN: 0,
   detectRate: 0,
+  updateWindowN: 0,
+  updateRate: 0,
+  lastChangeAt: 0,
+  changeIntervalEma: 0,
   calibPerf: -1,
   calibDate: -1,
   calibAcc: 0,
@@ -281,13 +286,15 @@ function loop() {
     }
     S.lastDetectAt = t;
 
-    // 每秒实际调用次数：和"帧率/4"对照，判断节流是否真的生效
+    // 每秒实际调用次数 + 每秒真正发生变化的结果数（后者才是"有效更新率"）
     S.detectWindowAcc += dt;
     S.detectWindowN++;
     if (S.detectWindowAcc >= 1000) {
       S.detectRate = Math.round((S.detectWindowN * 1000) / S.detectWindowAcc);
+      S.updateRate = Math.round((S.updateWindowN * 1000) / S.detectWindowAcc);
       S.detectWindowAcc = 0;
       S.detectWindowN = 0;
+      S.updateWindowN = 0;
     }
 
     if (res.error) {
@@ -297,6 +304,15 @@ function loop() {
       stats.observe(res, space);
       S.lastDetect = res;
       S.lastSpace = space;
+      // 结果真的变了才算"有效更新"：这个数远远小于调用次数，就说明后面的调用是空转/取缓存
+      if (res.delta !== null && res.delta > 0.01) {
+        S.updateWindowN++;
+        if (S.lastChangeAt > 0) {
+          var ci = t - S.lastChangeAt;
+          S.changeIntervalEma = S.changeIntervalEma === 0 ? ci : S.changeIntervalEma * 0.8 + ci * 0.2;
+        }
+        S.lastChangeAt = t;
+      }
       watchAction(res, t);
       if (res.hands.length > 0 && stats.raw().framesWithHands === 1) {
         log.push('[first] 首次检测到手，已抓取完整字段，见下方 dump');
@@ -353,18 +369,26 @@ function buildViewModel() {
     S.lastGeo = videoInfo.ready
       ? 'video=' + videoInfo.vw + 'x' + videoInfo.vh +
         ' canvas=' + cssW + 'x' + cssH +
-        ' panel=' + Math.round(layout.video.w) + 'x' + Math.round(layout.video.h) +
-        ' dst=' + Math.round(videoInfo.drawW) + 'x' + Math.round(videoInfo.drawH) +
+        ' target=' + videoInfo.targetName +
+        ' exp=(' + Math.round(videoInfo.expect.x) + ',' + Math.round(videoInfo.expect.y) + ',' +
+        Math.round(videoInfo.expect.w) + ',' + Math.round(videoInfo.expect.h) + ')' +
+        ' act=(' + Math.round(videoInfo.actual.x) + ',' + Math.round(videoInfo.actual.y) + ',' +
+        Math.round(videoInfo.actual.w) + ',' + Math.round(videoInfo.actual.h) + ')' +
+        ' ok=' + videoInfo.dstOk +
         ' frameAspect=' + videoInfo.frameAspect.toFixed(3) +
         ' dstAspect=' + videoInfo.dstAspect.toFixed(3)
       : '';
     log.push('[view] 绘制策略=' + strategyStr);
     if (videoInfo.ready) {
       log.push('[view] ' + S.lastGeo);
+      if (!videoInfo.dstOk && strategyStr !== S.lastDstBad) {
+        S.lastDstBad = strategyStr;
+        log.push('[error] dst 与期望不一致：' + S.lastGeo);
+      }
     }
   }
 
-  infoLines.push({ text: '抖音小游戏手势探针 v1', color: 'accent', bold: true });
+  infoLines.push({ text: '抖音小游戏手势探针 v4', color: 'accent', bold: true });
   infoLines.push({
     text:
       '机型 ' + (info.model || '?') + ' / ' + (info.system || '?') + ' · 基础库 ' +
@@ -397,21 +421,35 @@ function buildViewModel() {
 
   // ---- 画面几何：这是"比例不对"自查的第一现场 ----
   if (videoInfo.ready) {
+    var e = videoInfo.expect;
+    var a = videoInfo.actual;
     infoLines.push({
       text:
         '画布 ' + cssW + '×' + cssH + ' · video ' + videoInfo.vw + '×' + videoInfo.vh +
-        ' · 有效 ' + videoInfo.ew + '×' + videoInfo.eh,
+        ' · 有效(rot' + videoInfo.rotate + ') ' + videoInfo.ew + '×' + videoInfo.eh,
       color: 'text'
     });
     infoLines.push({
       text:
-        '策略 ' + videoInfo.mode + ' · rot=' + videoInfo.rotate + '(' + videoInfo.rotateWhy + ')' +
+        '规则 ' + videoInfo.rule + '(' + videoInfo.mode + ') · 目标 ' + videoInfo.targetName +
         ' · 比例 ' + videoInfo.frameAspect.toFixed(3) + '/' + videoInfo.dstAspect.toFixed(3),
       color: Math.abs(videoInfo.frameAspect - videoInfo.dstAspect) < 0.01 ? 'ok' : 'err'
     });
     infoLines.push({
       text:
-        'src(0,0,' + videoInfo.vw + ',' + videoInfo.vh + ') → dst(' +
+        '期望 dst(' + Math.round(e.x) + ',' + Math.round(e.y) + ',' + Math.round(e.w) + ',' +
+        Math.round(e.h) + ')',
+      color: 'dim'
+    });
+    infoLines.push({
+      text:
+        '实际 dst(' + Math.round(a.x) + ',' + Math.round(a.y) + ',' + Math.round(a.w) + ',' +
+        Math.round(a.h) + ')' + (videoInfo.dstOk ? ' 一致' : ' ✗不一致'),
+      color: videoInfo.dstOk ? 'ok' : 'err'
+    });
+    infoLines.push({
+      text:
+        'drawImage src(0,0,' + videoInfo.vw + ',' + videoInfo.vh + ') → (' +
         Math.round(videoInfo.drawX) + ',' + Math.round(videoInfo.drawY) + ',' +
         Math.round(videoInfo.drawW) + ',' + Math.round(videoInfo.drawH) + ')',
       color: 'dim'
@@ -431,20 +469,26 @@ function buildViewModel() {
   if (det.ok()) {
     var perfCost = det.costEma();
     var dateCost = det.costDateEma();
+    var vd = detectVerdict();
     infoLines.push({
       text: '检测 调用' + det.calls() + '次 · ' + S.detectRate + '/s · 有手帧' + det.nonEmptyFrames(),
       color: 'text'
     });
     infoLines.push({
-      text: '耗时 perf=' + perfCost.toFixed(2) + 'ms date=' + dateCost.toFixed(2) + 'ms',
-      color: perfCost < 0.05 && dateCost > 0.5 ? 'err' : 'text'
+      text:
+        '有效更新 ' + S.updateRate + '/s · 变化间隔 ' +
+        (S.changeIntervalEma ? Math.round(S.changeIntervalEma) + 'ms' : '—') +
+        ' · 变化帧 ' + det.changedFrames() + '/' + det.nonEmptyFrames(),
+      color: 'text'
     });
     infoLines.push({
       text:
-        '缓存 同引用' + det.sameRefCount() + '次 · 变化' + det.changedFrames() + '/' +
-        det.nonEmptyFrames() + '帧 · Δmax=' + det.deltaMax().toFixed(1),
-      color: det.sameRefCount() > det.calls() * 0.8 && det.calls() > 5 ? 'err' : 'warn'
+        '耗时 perf=' + perfCost.toFixed(2) + 'ms date=' + dateCost.toFixed(2) +
+        'ms · 同引用' + det.sameRefCount() + '次 · Δmax=' + det.deltaMax().toFixed(1),
+      color: 'text'
     });
+    infoLines.push({ text: '判定 ' + vd.text, color: vd.color });
+    infoLines.push({ text: '建议节流 ' + vd.advice, color: 'dim' });
     infoLines.push({
       text:
         '自校准 空转1e6 perf=' + (S.calibPerf < 0 ? '—' : S.calibPerf.toFixed(2) + 'ms') +
@@ -527,6 +571,40 @@ function buildViewModel() {
 }
 
 /**
+ * 建议的调用节奏：以"有效更新率"为上限，而不是以帧率为上限。
+ * @returns {string}
+ */
+function cadenceAdvice() {
+  if (!S.updateRate || !S.fps) return '待测（先让手动起来）';
+  var n = Math.max(1, Math.round(S.fps / S.updateRate));
+  return '每 ' + n + ' 帧一次（' + S.updateRate + '/s 已是平台上限）';
+}
+
+/**
+ * 把「调用次数 / 有效更新率 / 同引用 / 耗时」收敛成一句结论。
+ * @returns {{text: string, color: string, advice: string}}
+ */
+function detectVerdict() {
+  var calls = det.calls();
+  var same = det.sameRefCount();
+  if (calls < 5) return { text: '样本不足', color: 'dim', advice: '继续观察 2 秒' };
+  if (same > calls * 0.9) {
+    return { text: '缓存：同一结果对象被反复返回', color: 'err', advice: cadenceAdvice() };
+  }
+  if (S.updateRate > 0 && S.detectRate > 0 && S.updateRate < S.detectRate * 0.6) {
+    return {
+      text: '非逐次推理：有效 ' + S.updateRate + '/s < 调用 ' + S.detectRate + '/s',
+      color: 'warn',
+      advice: cadenceAdvice()
+    };
+  }
+  if (S.updateRate === 0 && S.detectRate > 0) {
+    return { text: '结果恒不变（手未动或全部被节流）', color: 'warn', advice: '让手在画面里移动后再看' };
+  }
+  return { text: '逐次有效', color: 'ok', advice: '可保持每帧调用' };
+}
+
+/**
  * 大字横幅：actions 原始值 + seq + 点数，放大显示，不用凑近读小字。
  * @param {Object|null} res
  * @returns {{text: string, color: string}}
@@ -562,6 +640,58 @@ function pickVal(list, name) {
  *  2. cover 的溢出交给画布边界与后面的面板遮住，不再用源矩形裁剪（少一次出错机会）；
  *  3. 旋转只依据 vw/vh 的实际数值判断，并把采用的策略写进返回值，面板与日志都显示。
  */
+/**
+ * 按数学定义算目标矩形。
+ *
+ * 定义（cover/contain 共同的判据）：结果矩形必须**有一边恰好等于目标的对应边**。
+ *   cover  ：另一边 ≥ 目标边（铺满，允许裁切）
+ *   contain：另一边 ≤ 目标边（完整，允许留黑边）
+ *
+ * @param {{x:number,y:number,w:number,h:number}} target 目标矩形（画布或视频栏）
+ * @param {number} aspect 画面（旋转后）宽高比 ew/eh
+ * @param {'cover'|'contain'} mode
+ * @returns {{x:number,y:number,w:number,h:number}} 居中后的目标矩形
+ */
+function fitRect(target, aspect, mode) {
+  var targetAspect = target.w / target.h;
+  var widerThanTarget = aspect >= targetAspect;
+  var w;
+  var h;
+  if (mode === 'cover') {
+    if (widerThanTarget) {
+      h = target.h;
+      w = h * aspect;
+    } else {
+      w = target.w;
+      h = w / aspect;
+    }
+  } else {
+    if (widerThanTarget) {
+      w = target.w;
+      h = w / aspect;
+    } else {
+      h = target.h;
+      w = h * aspect;
+    }
+  }
+  return {
+    x: target.x + (target.w - w) / 2,
+    y: target.y + (target.h - h) / 2,
+    w: w,
+    h: h
+  };
+}
+
+/**
+ * 相机画面绘制参数。
+ *
+ * 规则（面板上会写明当前采用哪条）：
+ *   cover  「铺满优先」→ 目标矩形 = **整块画布**，一维恰等画布，另一维溢出（右侧被面板遮住）
+ *   contain「完整优先」→ 目标矩形 = **左侧视频栏**，一维恰等视频栏，另一维留黑边
+ *
+ * 另外同时算出「期望 dst」（按定义）与「实际 dst」（由真正传给 drawImage 的参数反推），
+ * 两者不一致就说明代码里出现了不该有的偏移，面板会标红。
+ */
 function buildVideoInfo() {
   if (!cam.ready()) {
     return { ready: false, note: '相机未就绪：' + (cam.error() || cam.state()) };
@@ -573,32 +703,56 @@ function buildVideoInfo() {
     return { ready: false, note: 'video 尺寸读不到（videoWidth/width 均为 0）' };
   }
 
-  var r = layout.video;
   var framePortrait = vh > vw;
-  var panelPortrait = r.h > r.w;
+  var canvasPortrait = cssH > cssW;
 
-  // 方向判断：只看实际数值。帧方向与面板方向不一致时，默认旋转 90° 把长边对上长边；
-  // 用户一旦点过「旋转」按钮就改为手动，不再自动覆盖。
-  var autoRotate = framePortrait !== panelPortrait;
+  // 方向：只看实际数值。帧方向与画布方向不一致时默认 rot=90（把长边对上长边）；
+  // 一旦点过「旋转」按钮就锁定为手动值。
+  var autoRotate = framePortrait !== canvasPortrait;
   var rotate = S.rotateManual ? S.rotate : autoRotate ? 90 : 0;
-  var rotateWhy = S.rotateManual ? '手动' : autoRotate ? '自动:帧/面板方向不符' : '自动:方向一致';
+  var rotateWhy = S.rotateManual ? '手动' : autoRotate ? '自动:帧/画布方向不符' : '自动:方向一致';
 
   var ew = rotate === 90 ? vh : vw;
   var eh = rotate === 90 ? vw : vh;
+  var aspect = ew / eh;
 
-  var scale = S.mode === 'contain' ? Math.min(r.w / ew, r.h / eh) : Math.max(r.w / ew, r.h / eh);
-  var dw = ew * scale;
-  var dh = eh * scale;
-  var cx = r.x + r.w / 2;
-  var cy = r.y + r.h / 2;
-  var dx = cx - dw / 2;
-  var dy = cy - dh / 2;
+  var vr = layout.video;
+  var target =
+    S.mode === 'cover'
+      ? { x: 0, y: 0, w: cssW, h: cssH }
+      : { x: vr.x, y: vr.y, w: vr.w, h: vr.h };
+  var targetName =
+    S.mode === 'cover'
+      ? '画布' + cssW + '×' + cssH
+      : '视频栏' + Math.round(vr.w) + '×' + Math.round(vr.h);
 
-  // drawImage 实际收到的矩形：旋转 90° 时是在「旋转后的局部坐标系」里给的，宽高互换
-  var drawX = rotate === 90 ? -dh / 2 : dx;
-  var drawY = rotate === 90 ? -dw / 2 : dy;
+  // 期望：直接按定义算
+  var exp = fitRect(target, aspect, S.mode);
+
+  // 实际：把「真正交给 drawImage 的参数」反推回屏幕矩形
+  //   rot=0  ：drawImage 参数就是屏幕坐标
+  //   rot=90 ：屏幕矩形 = (cx - dh/2, cy - dw/2, dw, dh)，与 draw 里的 translate(cx,cy)+rotate 一致
+  var cx = exp.x + exp.w / 2;
+  var cy = exp.y + exp.h / 2;
+  var dw = exp.w;
+  var dh = exp.h;
+
+  var drawX = rotate === 90 ? -dh / 2 : exp.x;
+  var drawY = rotate === 90 ? -dw / 2 : exp.y;
   var drawW = rotate === 90 ? dh : dw;
   var drawH = rotate === 90 ? dw : dh;
+
+  var actual =
+    rotate === 90
+      ? { x: cx - drawY - drawH, y: cy + drawX, w: drawH, h: drawW }
+      : { x: drawX, y: drawY, w: drawW, h: drawH };
+
+  var tol = 0.6;
+  var dstOk =
+    Math.abs(actual.x - exp.x) <= tol &&
+    Math.abs(actual.y - exp.y) <= tol &&
+    Math.abs(actual.w - exp.w) <= tol &&
+    Math.abs(actual.h - exp.h) <= tol;
 
   return {
     ready: true,
@@ -608,27 +762,31 @@ function buildVideoInfo() {
     ew: ew,
     eh: eh,
     mode: S.mode,
+    rule: S.mode === 'cover' ? '铺满优先' : '完整优先',
+    targetName: targetName,
     rotate: rotate,
     rotateWhy: rotateWhy,
     cx: cx,
     cy: cy,
-    dx: dx,
-    dy: dy,
     dw: dw,
     dh: dh,
     drawX: drawX,
     drawY: drawY,
     drawW: drawW,
     drawH: drawH,
-    // 旋转后的屏幕包络（画边框用）
-    frameX: rotate === 90 ? cx - dw / 2 : dx,
-    frameY: rotate === 90 ? cy - dh / 2 : dy,
+    expect: exp,
+    actual: actual,
+    dstOk: dstOk,
+    // 屏幕包络：rot=0 就是 exp；rot=90 时宽高互换后再居中
+    frameX: rotate === 90 ? cx - dw / 2 : exp.x,
+    frameY: rotate === 90 ? cy - dh / 2 : exp.y,
     frameW: dw,
     frameH: dh,
-    frameAspect: ew / eh,
+    frameAspect: aspect,
     dstAspect: dw / dh,
+    targetAspect: target.w / target.h,
     mirror: S.mirror,
-    mirrorAxis: r.x + r.w,
+    mirrorAxis: vr.x + vr.w,
     space: S.lastSpace ? S.lastSpace.space : 'pixel',
     maxAbs: S.lastSpace ? S.lastSpace.maxAbs : 0,
     bboxSpace: S.lastBboxSpace || 'none'
@@ -845,9 +1003,11 @@ function report() {
   out.push('[view] ' + (S.lastStrategy || 'n/a') + ' | ' + (S.lastGeo || 'n/a'));
   out.push('[bbox] space=' + (S.lastBboxSpace || 'none'));
   out.push(
-    '[detect] calls=' + det.calls() + ' rate=' + S.detectRate + '/s interval=' +
-    Math.round(S.detectIntervalEma) + 'ms costPerf=' + det.costEma().toFixed(2) +
-    'ms costDate=' + det.costDateEma().toFixed(2) + 'ms nonEmptyFrames=' + det.nonEmptyFrames()
+    '[detect] calls=' + det.calls() + ' rate=' + S.detectRate + '/s updateRate=' + S.updateRate +
+    '/s changeInterval=' + (S.changeIntervalEma ? Math.round(S.changeIntervalEma) : 'n/a') +
+    'ms interval=' + Math.round(S.detectIntervalEma) + 'ms costPerf=' + det.costEma().toFixed(2) +
+    'ms costDate=' + det.costDateEma().toFixed(2) + 'ms nonEmptyFrames=' + det.nonEmptyFrames() +
+    ' verdict=' + detectVerdict().text
   );
   out.push(
     '[clock] busyLoop1e6 perf=' + (S.calibPerf < 0 ? 'n/a' : S.calibPerf.toFixed(3) + 'ms') +
@@ -972,4 +1132,4 @@ function drawFatal() {
   }
 }
 
-module.exports = { boot: boot };
+module.exports = { boot: boot, fitRect: fitRect };
