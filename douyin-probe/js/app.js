@@ -41,6 +41,18 @@ var S = {
   rotateManual: false,
   lastRotate: 0,
   lastStrategy: '',
+  // 诊断用：检测频率、时钟自校准、actions 变化历史、22 点快照
+  detectWindowAcc: 0,
+  detectWindowN: 0,
+  detectRate: 0,
+  calibPerf: -1,
+  calibDate: -1,
+  calibAcc: 0,
+  lastActionStr: '',
+  actionHistory: [],
+  snapshot: null,
+  snapshotTaken: false,
+  clockWarned: false,
   buttons: [],
   lastDetect: null,
   lastSpace: null,
@@ -207,6 +219,8 @@ function onButton(id) {
     copyReport();
   } else if (id === 'dump') {
     dumpFrame();
+  } else if (id === 'snap') {
+    takeSnapshot('manual');
   } else if (id === 'reset') {
     stats.reset();
     log.push('[ui] 计数已重置，请重新做手势');
@@ -267,6 +281,15 @@ function loop() {
     }
     S.lastDetectAt = t;
 
+    // 每秒实际调用次数：和"帧率/4"对照，判断节流是否真的生效
+    S.detectWindowAcc += dt;
+    S.detectWindowN++;
+    if (S.detectWindowAcc >= 1000) {
+      S.detectRate = Math.round((S.detectWindowN * 1000) / S.detectWindowAcc);
+      S.detectWindowAcc = 0;
+      S.detectWindowN = 0;
+    }
+
     if (res.error) {
       log.push('[error] detect: ' + res.error);
     } else {
@@ -274,13 +297,16 @@ function loop() {
       stats.observe(res, space);
       S.lastDetect = res;
       S.lastSpace = space;
-      det.setCostEma(res.cost);
+      watchAction(res, t);
       if (res.hands.length > 0 && stats.raw().framesWithHands === 1) {
         log.push('[first] 首次检测到手，已抓取完整字段，见下方 dump');
         dumpFrame();
       }
     }
   }
+
+  // ---- 时钟自校准（判断 performance.now 是否被冻结/粗粒度）----
+  if (S.frame === 3 || S.frame % 120 === 0) calibrate();
 
   // ---- 绘制 ----
   try {
@@ -397,9 +423,44 @@ function buildViewModel() {
   infoLines.push({
     text:
       'fps ' + S.fps + ' · 检测 ' + (S.detectEveryFrame ? '每帧' : '4帧/次') +
-      ' · 间隔 ' + Math.round(S.detectIntervalEma) + 'ms · 耗时 ' + det.costEma().toFixed(1) + 'ms',
+      ' · 间隔 ' + Math.round(S.detectIntervalEma) + 'ms',
     color: 'text'
   });
+
+  // ---- 检测诊断：区分「没执行 / 计时不准 / 返回缓存」三种可能 ----
+  if (det.ok()) {
+    var perfCost = det.costEma();
+    var dateCost = det.costDateEma();
+    infoLines.push({
+      text: '检测 调用' + det.calls() + '次 · ' + S.detectRate + '/s · 有手帧' + det.nonEmptyFrames(),
+      color: 'text'
+    });
+    infoLines.push({
+      text: '耗时 perf=' + perfCost.toFixed(2) + 'ms date=' + dateCost.toFixed(2) + 'ms',
+      color: perfCost < 0.05 && dateCost > 0.5 ? 'err' : 'text'
+    });
+    infoLines.push({
+      text:
+        '缓存 同引用' + det.sameRefCount() + '次 · 变化' + det.changedFrames() + '/' +
+        det.nonEmptyFrames() + '帧 · Δmax=' + det.deltaMax().toFixed(1),
+      color: det.sameRefCount() > det.calls() * 0.8 && det.calls() > 5 ? 'err' : 'warn'
+    });
+    infoLines.push({
+      text:
+        '自校准 空转1e6 perf=' + (S.calibPerf < 0 ? '—' : S.calibPerf.toFixed(2) + 'ms') +
+        ' date=' + (S.calibDate < 0 ? '—' : S.calibDate + 'ms'),
+      color: S.calibPerf >= 0 && S.calibPerf < 0.05 && S.calibDate >= 1 ? 'err' : 'dim'
+    });
+  }
+
+  // ---- actions 变化历史（新→旧，最多 5 条）----
+  if (S.actionHistory.length) {
+    infoLines.push({ text: '手势历史(新→旧) 共' + S.actionHistory.length + '条', color: 'accent', bold: true });
+    for (var hi = S.actionHistory.length - 1; hi >= 0 && hi > S.actionHistory.length - 6; hi--) {
+      var ah = S.actionHistory[hi];
+      infoLines.push({ text: '  ' + ah.at + ' ' + ah.text + ' 点' + ah.points + ' seq' + ah.seq, color: 'dim' });
+    }
+  }
 
   var res = S.lastDetect;
   if (!res) {
@@ -438,9 +499,12 @@ function buildViewModel() {
   }
   infoLines.push({ text: '检测帧报错 ' + raw.detectErrors + '（其余统计见复制日志）', color: 'dim' });
 
+  var banner = buildBanner(S.lastDetect);
+
   var buttons = [
     { id: 'copy', label: '复制日志' },
     { id: 'dump', label: '抓一帧' },
+    { id: 'snap', label: '抓快照' },
     { id: 'reset', label: '重置计数' },
     { id: 'mirror', label: '镜像:' + (S.mirror ? '开' : '关'), active: S.mirror },
     { id: 'mode', label: '缩放:' + S.mode, active: S.mode === 'contain' },
@@ -455,9 +519,30 @@ function buildViewModel() {
     infoLines: infoLines,
     logLines: log.all(),
     logScroll: S.logScroll,
+    banner: banner,
     video: videoInfo,
     hands: res && !res.error ? res.hands : [],
     buttons: buttons
+  };
+}
+
+/**
+ * 大字横幅：actions 原始值 + seq + 点数，放大显示，不用凑近读小字。
+ * @param {Object|null} res
+ * @returns {{text: string, color: string}}
+ */
+function buildBanner(res) {
+  if (!res) return { text: '等待检测…', color: 'dim' };
+  if (res.error) return { text: 'detect 报错: ' + res.error, color: 'err' };
+  if (!res.hands.length) return { text: '无手 · 手数=0', color: 'dim' };
+  var hand = res.hands[0];
+  var raw = hand.actionsRaw === null ? 'null' : JSON.stringify(hand.actionsRaw);
+  var isUnknown = String(raw).indexOf('unknown') !== -1 || String(raw) === 'null';
+  return {
+    text:
+      'act=' + raw + '   seq=' + (hand.seqAction === undefined ? '-' : hand.seqAction) +
+      '   点' + hand.points.length,
+    color: isUnknown ? 'warn' : 'ok'
   };
 }
 
@@ -616,6 +701,121 @@ function dumpFrame() {
   log.push('[dump] === 结束 ===');
 }
 
+/** 时间戳（用于 actions 历史与快照，方便和录屏对照） */
+function stamp() {
+  var d = new Date();
+  function p(n, w) {
+    var s = String(n);
+    while (s.length < w) s = '0' + s;
+    return s;
+  }
+  return p(d.getHours(), 2) + ':' + p(d.getMinutes(), 2) + ':' + p(d.getSeconds(), 2) + '.' + p(d.getMilliseconds(), 3);
+}
+
+/**
+ * 盯 actions：一旦原始值变化就落一行历史（带时间戳），并在首次出现非 unknown 时自动抓快照。
+ * @param {Object} res detect 结果
+ */
+function watchAction(res) {
+  var hand = res.hands.length ? res.hands[0] : null;
+  var rawStr = hand ? JSON.stringify(hand.actionsRaw) : '(无手)';
+  if (rawStr === S.lastActionStr) return;
+
+  var entry = {
+    at: stamp(),
+    text: rawStr,
+    points: hand ? hand.points.length : 0,
+    seq: hand && hand.seqAction !== undefined ? hand.seqAction : '-'
+  };
+  S.actionHistory.push(entry);
+  if (S.actionHistory.length > 40) S.actionHistory.shift();
+  log.push('[action] ' + (S.lastActionStr || '空') + ' → ' + rawStr + ' (点' + entry.points + ', seq=' + entry.seq + ')');
+  S.lastActionStr = rawStr;
+
+  if (!S.snapshotTaken && hand && hand.points.length >= 22 && rawStr.indexOf('unknown') === -1) {
+    takeSnapshot('auto:首次非unknown');
+  }
+}
+
+/**
+ * 22 点完整快照：把下标 → 坐标逐条写进日志，同时留在 S.snapshot 里供复制报告使用。
+ * @param {string} tag 来源标记
+ */
+function takeSnapshot(tag) {
+  var res = S.lastDetect;
+  if (!res || !res.hands.length) {
+    log.push('[snap] 当前没有手，无法快照');
+    return;
+  }
+  var hands = [];
+  var i;
+  var k;
+  for (i = 0; i < res.hands.length; i++) {
+    var h = res.hands[i];
+    var arr = [];
+    for (k = 0; k < h.points.length; k++) {
+      arr.push({
+        i: k,
+        x: Math.round(h.points[k].x * 10) / 10,
+        y: Math.round(h.points[k].y * 10) / 10
+      });
+    }
+    hands.push({
+      n: h.points.length,
+      pointsField: h.pointsField,
+      keys: h.keys.slice(),
+      bbox: h.bbox,
+      actionsRaw: h.actionsRaw,
+      seqAction: h.seqAction === undefined ? null : h.seqAction,
+      points: arr
+    });
+  }
+  S.snapshot = {
+    at: stamp(),
+    tag: tag || 'manual',
+    space: S.lastSpace ? S.lastSpace.space : '?',
+    maxAbs: S.lastSpace ? S.lastSpace.maxAbs : 0,
+    hands: hands
+  };
+  S.snapshotTaken = true;
+
+  log.push('[snap] === 快照 ' + S.snapshot.at + ' (' + S.snapshot.tag + ') 坐标系=' + S.snapshot.space + ' ===');
+  for (i = 0; i < hands.length; i++) {
+    log.push('[snap] hand' + i + ' 点=' + hands[i].n + ' 字段=' + hands[i].keys.join(','));
+    var line = '';
+    for (k = 0; k < hands[i].points.length; k++) {
+      var p = hands[i].points[k];
+      line += '#' + p.i + '(' + p.x + ',' + p.y + ') ';
+      if ((k + 1) % 5 === 0) {
+        log.push('[snap] h' + i + ' ' + line);
+        line = '';
+      }
+    }
+    if (line) log.push('[snap] h' + i + ' ' + line);
+  }
+  log.push('[snap] === 快照结束（可点复制日志带回）===');
+}
+
+/**
+ * 时钟自校准：跑一段已知量级的空转，用两个时钟分别计时。
+ * 如果 perf 读出 0 而 date 读出正数，就说明 performance.now 被冻结/粒度太粗，
+ * 「耗时 0.0ms」是计时问题而不是检测没执行。
+ */
+function calibrate() {
+  var p0 = now();
+  var d0 = Date.now();
+  var acc = 0;
+  for (var i = 0; i < 1000000; i++) acc = (acc + (i % 7)) | 0;
+  S.calibPerf = now() - p0;
+  S.calibDate = Date.now() - d0;
+  S.calibAcc = acc;
+
+  if (S.calibPerf < 0.05 && S.calibDate >= 1 && !S.clockWarned) {
+    S.clockWarned = true;
+    log.push('[clock] perf 读不出空转耗时(0.00ms) 而 date=' + S.calibDate + 'ms → detect 耗时读数不可信，请以 date 为准');
+  }
+}
+
 /**
  * 组装可复制的报告文本。
  */
@@ -644,6 +844,51 @@ function report() {
   out.push('[space] ' + (S.lastSpace ? S.lastSpace.space + ' maxAbs=' + S.lastSpace.maxAbs.toFixed(1) : 'unknown'));
   out.push('[view] ' + (S.lastStrategy || 'n/a') + ' | ' + (S.lastGeo || 'n/a'));
   out.push('[bbox] space=' + (S.lastBboxSpace || 'none'));
+  out.push(
+    '[detect] calls=' + det.calls() + ' rate=' + S.detectRate + '/s interval=' +
+    Math.round(S.detectIntervalEma) + 'ms costPerf=' + det.costEma().toFixed(2) +
+    'ms costDate=' + det.costDateEma().toFixed(2) + 'ms nonEmptyFrames=' + det.nonEmptyFrames()
+  );
+  out.push(
+    '[clock] busyLoop1e6 perf=' + (S.calibPerf < 0 ? 'n/a' : S.calibPerf.toFixed(3) + 'ms') +
+    ' date=' + (S.calibDate < 0 ? 'n/a' : S.calibDate + 'ms')
+  );
+  out.push(
+    '[cache] sameRef=' + det.sameRefCount() + ' changed=' + det.changedFrames() + '/' +
+    det.nonEmptyFrames() + ' deltaMax=' + det.deltaMax().toFixed(2)
+  );
+
+  out.push('[actions] history=' + S.actionHistory.length);
+  for (i = 0; i < S.actionHistory.length; i++) {
+    var ah = S.actionHistory[i];
+    out.push('  ' + ah.at + ' ' + ah.text + ' points=' + ah.points + ' seq=' + ah.seq);
+  }
+
+  if (S.snapshot) {
+    out.push(
+      '[snapshot] at=' + S.snapshot.at + ' by=' + S.snapshot.tag +
+      ' space=' + S.snapshot.space + ' maxAbs=' + S.snapshot.maxAbs
+    );
+    for (i = 0; i < S.snapshot.hands.length; i++) {
+      var sh = S.snapshot.hands[i];
+      out.push(
+        '  hand' + i + ' n=' + sh.n + ' field=' + sh.pointsField +
+        ' actions=' + JSON.stringify(sh.actionsRaw) +
+        ' bbox=' + JSON.stringify(sh.bbox)
+      );
+      var sline = '';
+      for (var si = 0; si < sh.points.length; si++) {
+        sline += '#' + sh.points[si].i + '(' + sh.points[si].x + ',' + sh.points[si].y + ') ';
+        if ((si + 1) % 6 === 0) {
+          out.push('    ' + sline);
+          sline = '';
+        }
+      }
+      if (sline) out.push('    ' + sline);
+    }
+  } else {
+    out.push('[snapshot] none（点「抓快照」或等首次非 unknown 手势）');
+  }
   out.push('[stats]');
   var sl = stats.lines();
   for (i = 0; i < sl.length; i++) out.push('  ' + sl[i]);

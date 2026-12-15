@@ -128,8 +128,32 @@ function createDetector(log, clock) {
   var ok = false;
   var error = '';
   var calls = 0;
-  var costEma = 0;
+  var costEma = 0; // performance 时钟测得的耗时
+  var costDateEma = 0; // Date.now 对照测得的耗时（用来判断时钟是否可用）
   var lastErrorAt = 0;
+  var lastRaw = null;
+  var sameRefCount = 0;
+  var nonEmptyFrames = 0;
+  var changedFrames = 0;
+  var deltaMax = 0;
+  var prevPoints = null;
+
+  /**
+   * 两组关键点的最大坐标位移（判断"结果是不是在动"）。
+   * @param {Array|null} a
+   * @param {Array|null} b
+   * @returns {number|null} 点数不同或为空时返回 null
+   */
+  function pointsDelta(a, b) {
+    if (!a || !b || a.length !== b.length || a.length === 0) return null;
+    var m = 0;
+    for (var i = 0; i < a.length; i++) {
+      var dx = Math.abs((a[i].x || 0) - (b[i].x || 0));
+      var dy = Math.abs((a[i].y || 0) - (b[i].y || 0));
+      if (dx + dy > m) m = dx + dy;
+    }
+    return m;
+  }
 
   function init() {
     if (typeof tt === 'undefined' || !tt || typeof tt.createHandDetector !== 'function') {
@@ -171,6 +195,7 @@ function createDetector(log, clock) {
     }
 
     var t0 = clock();
+    var d0 = Date.now();
     var raw;
     try {
       raw = detector.detect(video);
@@ -184,7 +209,18 @@ function createDetector(log, clock) {
       result.error = e && e.message ? e.message : String(e);
       return result;
     }
-    result.cost = clock() - t0;
+    // 两个时钟同时打点：perf 可能是被冻结/粗粒度的假时钟，Date.now 作对照
+    result.costPerf = clock() - t0;
+    result.costDate = Date.now() - d0;
+    result.cost = result.costPerf;
+    costEma = costEma === 0 ? result.costPerf : costEma * 0.8 + result.costPerf * 0.2;
+    costDateEma = costDateEma === 0 ? result.costDate : costDateEma * 0.8 + result.costDate * 0.2;
+
+    // 同一个数组对象被反复返回 = 平台在给缓存（不是每次新算）
+    result.sameRef = raw !== null && raw === lastRaw;
+    if (result.sameRef) sameRefCount++;
+    lastRaw = raw;
+
     result.rawType = Array.isArray(raw) ? 'array' : typeof raw;
 
     calls++;
@@ -194,6 +230,18 @@ function createDetector(log, clock) {
         result.hands.push(normalizeHand(raw[i], i));
       }
     }
+    if (result.hands.length > 0) nonEmptyFrames++;
+
+    // 结果是否在变化：手不动时 Δ 应接近 0，手在动时 Δ 必须 > 0。
+    // 若 Δ 恒为 0 且 sameRef 恒为真 → 就是"返回缓存"。
+    var pts = result.hands.length && result.hands[0].points.length ? result.hands[0].points : null;
+    result.delta = pointsDelta(prevPoints, pts);
+    if (result.delta !== null) {
+      if (result.delta > 0.01) changedFrames++;
+      if (result.delta > deltaMax) deltaMax = result.delta;
+    }
+    if (pts) prevPoints = pts;
+
     return result;
   }
 
@@ -209,11 +257,23 @@ function createDetector(log, clock) {
     calls: function () {
       return calls;
     },
-    setCostEma: function (v) {
-      costEma = costEma === 0 ? v : costEma * 0.8 + v * 0.2;
-    },
     costEma: function () {
       return costEma;
+    },
+    costDateEma: function () {
+      return costDateEma;
+    },
+    sameRefCount: function () {
+      return sameRefCount;
+    },
+    nonEmptyFrames: function () {
+      return nonEmptyFrames;
+    },
+    changedFrames: function () {
+      return changedFrames;
+    },
+    deltaMax: function () {
+      return deltaMax;
     }
   };
 }

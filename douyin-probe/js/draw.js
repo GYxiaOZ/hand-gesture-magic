@@ -138,6 +138,35 @@ function draw(ctx, W, H, V) {
   var innerW = L.panel.w - L.pad * 2;
   var y = L.panel.y + L.pad;
 
+  // ---- 大字横幅：actions 原始值（不用凑近读小字）----
+  if (V.banner) {
+    var banH = Math.round(L.base * 2.5);
+    ctx.fillStyle = 'rgba(255,255,255,0.07)';
+    roundRect(ctx, x - 2, y, innerW + 4, banH, 4);
+    ctx.fill();
+    ctx.fillStyle = COLORS.panelLine;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    var bColor = COLORS.text;
+    if (V.banner.color === 'err') bColor = COLORS.err;
+    else if (V.banner.color === 'warn') bColor = COLORS.warn;
+    else if (V.banner.color === 'ok') bColor = COLORS.ok;
+    else if (V.banner.color === 'dim') bColor = COLORS.dim;
+
+    var bigFs = Math.round(L.base * 1.75);
+    font(ctx, bigFs, true);
+    var bText = String(V.banner.text);
+    var bW = ctx.measureText(bText).width;
+    if (bW > innerW - 8) {
+      bigFs = Math.max(9, Math.floor((bigFs * (innerW - 8)) / bW));
+      font(ctx, bigFs, true);
+    }
+    ctx.fillStyle = bColor;
+    ctx.fillText(bText, x + 2, y + Math.round((banH - bigFs) / 2));
+    y += banH + Math.round(L.pad * 0.6);
+  }
+
   // ---- 信息区 ----
   font(ctx, L.base, false);
   for (var i = 0; i < V.infoLines.length; i++) {
@@ -277,18 +306,24 @@ function drawHand(ctx, L, info, hand) {
     ctx.stroke();
   }
 
-  // 点 + 下标
-  font(ctx, Math.max(9, L.base * 0.78), false);
+  // 点 + 下标（下标是判断"22 点顺序"的唯一依据，字号不能再小）
+  var labelFont = Math.max(10, Math.round(L.base * 0.95));
+  font(ctx, labelFont, false);
   for (i = 0; i < pts.length; i++) {
     var p = mapPoint(info, pts[i].x, pts[i].y);
     ctx.fillStyle = COLORS.joint;
     ctx.beginPath();
     ctx.arc(p.x, p.y, 2.5, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = 'rgba(0,0,0,0.65)';
-    ctx.fillText(String(i), p.x + 4, p.y - 4);
-    ctx.fillStyle = COLORS.accent;
-    ctx.fillText(String(i), p.x + 3, p.y - 5);
+
+    var label = String(i);
+    var lw = ctx.measureText(label).width;
+    // 深色底衬 + 高对比字，保证在任何画面背景下都能读
+    ctx.fillStyle = 'rgba(0,0,0,0.62)';
+    ctx.fillRect(p.x + 3, p.y - labelFont - 2, lw + 4, labelFont + 3);
+    // 下标 >=21 的点用洋红标出（文档只说 21 个，多出来的正是要确认的那个）
+    ctx.fillStyle = i >= 21 ? '#ff4fd8' : '#8ee6ff';
+    ctx.fillText(label, p.x + 5, p.y - labelFont - 1);
   }
 }
 
