@@ -1,0 +1,856 @@
+From 541e37f281349db0a20bfe5a762242c59ef1b332 Mon Sep 17 00:00:00 2001
+From: traeagent <traeagent@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 13:36:49 +0800
+Subject: [PATCH] =?UTF-8?q?feat(input):=20=E5=89=91=E6=8C=87=E5=88=A4?=
+ =?UTF-8?q?=E5=AE=9A=E6=94=AF=E6=8C=81=E4=B8=89=E6=A1=A3=E5=88=87=E6=8D=A2?=
+ =?UTF-8?q?=E5=B9=B6=E8=A1=A5=E5=85=85=E7=9C=9F=E6=9C=BA=E9=99=8D=E7=BA=A7?=
+ =?UTF-8?q?=E5=BC=95=E5=AF=BC?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- 剑指 strict/middle/v 三档，仅改 config（?sword=）与成立条件，默认 strict
+- 摄像头失败/无手/质量偏低分级提示，质量长期偏低自动放宽施法门槛
+- debug 面板补剑指形态、质量门槛、掌距分布与质量/距离拦截计数
+---
+ README.md            |  38 +++++++++-
+ src/config.js        |  42 +++++++++++
+ src/input/camera.js  |  73 ++++++++++++-------
+ src/input/gesture.js | 167 ++++++++++++++++++++++++++++++++++++++++---
+ src/input/simhand.js |  10 ++-
+ src/main.js          |  25 +++++--
+ src/ui/hud.js        |  60 ++++++++++++----
+ start.sh             |   1 +
+ 8 files changed, 361 insertions(+), 55 deletions(-)
+
+diff --git a/README.md b/README.md
+index d57f1f8..5e200f9 100644
+--- a/README.md
++++ b/README.md
+@@ -29,9 +29,35 @@ cd hand-gesture-magic
+ 另有 **双手合成验证**：`http://localhost:5173/?debug=1&simtwo=1`
+ 按时间轴自动演示「两手远离 → 靠近 → 合十 → 蓄力 → 释放 → 分开 → 悬停 → 丢手中断」，无需摄像头即可看完整双手流程与统计。
+ 
+-`?debug=1` 打开左上角调试面板，输出 fps、渲染/识别耗时与当前识别间隔、手数、主手、手势、heldMs、
+-quality、palmW、**双手状态 / 掌距×S / 掌对齐 / 是否冻结**、四法术冷却与后摇，以及统计行：
+-单手帧分布、`none` 占比、歧义、丢帧、双手帧、各法术触发次数、合十确认/蓄力/释放/中断（丢手·分开·换姿）/暂停时长、冻结帧数、剑指↔张掌翻转次数。
++`?debug=1` 打开左上角调试面板，输出 fps、渲染/识别耗时与当前识别间隔、模式与剑指档位、手数、主手、手势、heldMs、
++quality / 当前质量门槛 / 质量 EMA / palmW、**双手状态 / 掌距×S / 掌对齐 / 是否冻结 / 掌距四桶分布**、四法术冷却与后摇，
++以及统计行：单手帧分布、`none` 占比、歧义、丢帧（远/近分列）、有效帧、**剑指三形态（严格/宽松/V）占比**、
++质量拦与闸门拦次数、各法术触发次数、合十确认/蓄力/释放/中断（丢手·分开·换姿）/暂停时长、冻结帧数、剑指↔张掌翻转次数。
++
++## 剑指三档方案（识别调优）
++
++只改剑指的成立条件，握拳 / 张掌 / 双手星陨的判定与游玩数值完全不变。默认 `strict` 保持当前方案。
++
++| 档位 | 成立条件 | 预期影响 | 适用场景 |
++| --- | --- | --- | --- |
++| `strict`（默认） | 食指伸 + 中指/无名指/小指全部屈 | 三手势区分度最高；单指伸出时只要一根手指被判伸展就掉进 `none`，漏识别最多 | 光照稳定、玩家能标准摆姿 |
++| `middle` | 食指伸 + 中指屈（无名指/小指不参与） | 漏识别明显减少；张掌收拢的过渡帧更容易被判成剑指，与张掌的边界只剩「中指是否屈」 | 玩家嫌严格剑指难摆 |
++| `v` | 食指+中指伸（V 字）+ 无名指/小指屈 | 两指一起伸比单指抗抖动，实测通常更稳；需改姿势，与张掌靠无名指/小指区分（张掌要求 ≥3 指伸，不会与 V 冲突） | 单指抖动 / 遮挡严重 |
++
++切换方式（只改 URL，不动代码）：`?sword=strict` / `?sword=middle` / `?sword=v`，非法值静默回落 `strict`；
++`?sword=loose` 是 `middle` 的别名。无摄像头时可用 `?debug=1&simhand=1&sword=v` 对比：合成序列里的 V 字样本在
++`strict` 下判 `none`，在 `v` 下应变 `sword`；`loose` 样本在 `middle` 下应变 `sword`。调试面板「剑指形态」行给出三形态占比，
++这就是是否切换方案的数据依据。
++
++## 真机引导与降级
++
++| 现象 | HUD 提示（可执行） | 降级路径 |
++| --- | --- | --- |
++| 摄像头权限被拒 / 无设备 / 被占用 / 非安全上下文 | 按原因给出下一步：允许权限后刷新、接摄像头、关占用软件、改用 localhost 或 HTTPS | 自动进键盘模式，原因常驻底部状态栏；`1`/`2`/`3`/`Q` 始终可用 |
++| 画面里看不到手 | 0.5~1.5s「把手放进画面 · 掌心朝摄像头」→ 1.5s 后带距离说明 → 8s 后明确提示 `1`/`2`/`3` | 键盘随时接上，不强制切模式（手回来可继续用摄像头） |
++| 骨架质量长期偏低 | 2.5s 后提示「调亮光线 / 掌心朝摄像头」 | 连续低质量 4s 自动把施法质量门槛 0.6→0.4（状态栏标注「已放宽」），质量恢复 1.5s 后自动回到 0.6 |
++
++阈值全部在 `CONFIG.gesture.coach`，可用 `?coachNoHand` / `?coachKb` / `?coachLq` / `?qfallback` / `?qfallbackMin` 现场覆盖。
+ 
+ ## 玩法与数值
+ 
+@@ -78,6 +104,12 @@ quality、palmW、**双手状态 / 掌距×S / 掌对齐 / 是否冻结**、四
+ | `?simhand=1` | 关 | 单手合成关键点（无摄像头验证） |
+ | `?simtwo=1` | 关 | 双手合成流程（无摄像头验证） |
+ | `?keyonly=1` | 关 | 不请求摄像头，直接键盘模式 |
++| `?sword=strict\|middle\|v` | strict | 剑指判定档位（见「剑指三档方案」） |
++| `?coachNoHand=1500` | 1500 | 无手提示出现时长（毫秒），`no-hand-long` 在 `?coachKb` 后出现 |
++| `?coachKb=8000` | 8000 | 无手多久后明确提示键盘兜底 |
++| `?coachLq=2500` | 2500 | 质量偏低提示出现时长（毫秒） |
++| `?qfallback=4000` | 4000 | 连续低质量多久后放宽施法质量门槛 |
++| `?qfallbackMin=0.4` | 0.4 | 放宽后的施法质量门槛 |
+ | `?delegate=CPU` | GPU | 强制 CPU 推理（GPU 失败会自动回落） |
+ | `?noadapt=1` | 关 | 关闭识别降档，固定 33ms |
+ | `?adaptMid=50&adaptSlow=66` | 50 / 66 | 识别降档的两级间隔（毫秒） |
+diff --git a/src/config.js b/src/config.js
+index e7aab5e..ba95778 100644
+--- a/src/config.js
++++ b/src/config.js
+@@ -4,6 +4,7 @@
+  *
+  * URL 覆盖示例（启动时浅合并，现场调参不用改文件）：
+  *   ?debug=1&hold=120&spawn=2&simhand=1&keyonly=1
++ *   ?sword=middle  → 剑指改用「食指伸 + 中指屈」方案（默认 strict）
+  */
+ 
+ const params = typeof location !== 'undefined'
+@@ -31,6 +32,23 @@ function flag(key) {
+   return params.has(key);
+ }
+ 
++/** 剑指判定的三档合法取值（顺序即推荐程度）。 */
++export const SWORD_MODES = ['strict', 'middle', 'v'];
++
++/** 现场手滑写法 → 合法档位（只做别名，不做模糊匹配）。 */
++const SWORD_ALIAS = { loose: 'middle', index: 'strict', vhand: 'v' };
++
++/**
++ * 解析剑指方案：只允许 SWORD_MODES 里的值，非法值静默回落 strict。
++ * 例：?sword=middle / ?sword=v / ?sword=strict
++ * @returns {'strict'|'middle'|'v'}
++ */
++function readSwordMode() {
++  const raw = (params.get('sword') || '').trim().toLowerCase();
++  const mode = SWORD_ALIAS[raw] || raw;
++  return SWORD_MODES.includes(mode) ? mode : 'strict';
++}
++
+ export const CONFIG = {
+   view: { w: 960, h: 540, dim: 0.75, blur: 2 },
+   camera: { width: 1280, height: 720, facing: 'user' },
+@@ -64,9 +82,33 @@ export const CONFIG = {
+     voteWindow: 5,                     // 最近 5 次分类多数投票
+     extendHi: 1.25,                    // 伸展比 ≥ 该值 → 伸展
+     extendLo: 1.05,                    // 伸展比 ≤ 该值 → 弯曲（中间为不确定）
++    /**
++     * 剑指判定方案（本项目唯一开关，也可用 ?sword= 覆盖，默认 strict 保持现状）：
++     * - 'strict'：食指伸 + 中指/无名指/小指全屈。区分度最高；食指单独伸出时只要有一根手指
++     *   在低帧率下被判成伸展就掉进 none，是三者里最容易漏识别的一档。
++     * - 'middle'：食指伸 + 中指屈，不要求无名指/小指。漏识别明显减少；代价是「张掌收拢中」
++     *   的过渡帧更容易被判成剑指，剑指与张掌的边界只剩「中指是否屈」这一条。
++     * - 'v'：食指+中指伸（V 字）+ 无名指/小指屈。两指一起伸比单指抗抖动，实测通常更稳；
++     *   代价是玩家要改姿势，且与张掌的区分完全落在无名指/小指（张掌要求 ≥3 指伸，不会与 V 冲突）。
++     * 三档只改剑指的成立条件；握拳、张掌、双手星陨的判定完全不变。
++     */
++    swordMode: readSwordMode(),
+     minPalmSize: 0.08,                 // 手太远 → 不可信
+     maxPalmSize: 0.55,                 // 手太近 → 不可信
+     minQuality: 0.6,
++    /**
++     * 真机引导与降级（只影响提示文案与质量门槛，不动玩法数值）。
++     * 无手 / 手太远太近 / 质量长期偏低都会被 gesture 汇总成 signal.hint，
++     * HUD 只负责把 hint 渲染成文案；阈值全部在这里调。
++     */
++    coach: {
++      noHandMs: num('coachNoHand', 1500),   // 连续无手多久 → 提示「把手放进画面」
++      keyboardMs: num('coachKb', 8000),     // 连续无手多久 → 明确提示键盘兜底（1/2/3/Q）
++      lowQualityMs: num('coachLq', 2500),   // 质量低于 minQuality 累计多久 → 提示光线/姿态
++      fallbackMs: num('qfallback', 4000),   // 连续低质量多久 → 放宽施法质量门槛
++      fallbackMin: num('qfallbackMin', 0.4),// 放宽后的施法质量门槛
++      recoverMs: 1500                       // 质量回到 minQuality 以上多久 → 取消放宽
++    },
+     retriggerGuardMs: 400,             // 施法后同手势须离开再回的间隔
+     globalCastGapMs: num('gap', 150),  // 任意两次施法的最小间隔
+     trailHoldMs: 500,                  // 手丢失后保持上次手势显示的时长
+diff --git a/src/input/camera.js b/src/input/camera.js
+index 3832872..17076ca 100644
+--- a/src/input/camera.js
++++ b/src/input/camera.js
+@@ -3,13 +3,43 @@ import { CONFIG } from '../config.js';
+ /**
+  * 摄像头模块：只负责拿到一个「可播放、已就绪」的 <video>。
+  * 权限被拒 / 无设备 / 非安全上下文 一律通过 error.code 抛出，由 main.js 降级到键盘模式。
++ * 这里只产出「可执行的下一步」文案（GUIDE），"已切键盘模式"之类的结果由 main 追加。
+  */
+ 
++/** 失败原因 → 可执行的下一步（HUD 直接展示，不写抽象错误码） */
++const GUIDE = {
++  insecure: '当前不是安全上下文：请用 http://localhost 或 HTTPS 打开（file:// 无法授权摄像头）',
++  denied: '摄像头权限被拒绝：点地址栏左侧的摄像头/站点图标 → 允许 → 刷新页面',
++  notfound: '没有检测到摄像头：接上 USB 摄像头，或改用带摄像头的设备',
++  busy: '摄像头被其他程序占用：关掉会议 / 录屏软件后刷新页面',
++  novideo: '摄像头没有输出画面：换一个摄像头或刷新页面',
++  blocked: '视频播放被浏览器拦截：点击画面任意位置后重试',
++  unknown: '摄像头不可用'
++};
++
++/**
++ * getUserMedia 异常 → GUIDE 键。
++ * @param {any} err 原始异常
++ * @returns {keyof typeof GUIDE}
++ */
++function codeOf(err) {
++  switch (err && err.name) {
++    case 'NotAllowedError': return 'denied';
++    case 'SecurityError': return 'insecure';
++    case 'NotFoundError':
++    case 'OverconstrainedError': return 'notfound';
++    case 'NotReadableError':
++    case 'TrackStartError': return 'busy';
++    default: return 'unknown';
++  }
++}
++
+ /**
+  * @typedef {Object} CameraHandle
+  * @property {HTMLVideoElement} video 已挂上流的视频元素
+  * @property {boolean} ready 是否可播放
+  * @property {string|null} error 人类可读的失败原因
++ * @property {keyof typeof GUIDE|null} errorCode 失败分类（便于台架统计降级原因）
+  * @property {() => Promise<void>} start 请求权限并播放
+  * @property {() => void} stop 关闭所有轨道
+  */
+@@ -30,15 +60,18 @@ export function createCamera() {
+     video,
+     ready: false,
+     error: null,
++    errorCode: null,
+     mode: 'idle', // 'idle' | 'starting' | 'on' | 'off'
+     async start() {
+       if (handle.mode === 'on') return;
+       handle.mode = 'starting';
+       handle.error = null;
++      handle.errorCode = null;
+ 
+       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+         handle.mode = 'off';
+-        handle.error = '当前页面不是安全上下文（请用 localhost 或 HTTPS 打开）';
++        handle.errorCode = 'insecure';
++        handle.error = GUIDE.insecure;
+         throw Object.assign(new Error(handle.error), { code: 'insecure' });
+       }
+ 
+@@ -53,9 +86,13 @@ export function createCamera() {
+           }
+         });
+       } catch (err) {
++        const code = codeOf(err);
+         handle.mode = 'off';
+-        handle.error = describeError(err);
+-        throw err;
++        handle.errorCode = code;
++        handle.error = code === 'unknown'
++          ? `${GUIDE.unknown}：${(err && err.message) || '未知错误'}`
++          : GUIDE[code];
++        throw Object.assign(new Error(handle.error), { code, cause: err });
+       }
+ 
+       video.srcObject = stream;
+@@ -63,12 +100,19 @@ export function createCamera() {
+         await video.play();
+       } catch (err) {
+         // 自动播放被拦（部分移动端）：留流不抛，等用户下一次交互
+-        handle.error = '视频自动播放被浏览器拦截';
++        handle.errorCode = 'blocked';
++        handle.error = GUIDE.blocked;
+       }
+       await waitVideoReady(video);
+       handle.ready = video.videoWidth > 0;
+       handle.mode = handle.ready ? 'on' : 'off';
+-      if (!handle.ready) handle.error = '摄像头没有输出画面';
++      if (handle.ready) {
++        handle.error = null;
++        handle.errorCode = null;
++      } else {
++        handle.errorCode = 'novideo';
++        handle.error = GUIDE.novideo;
++      }
+     },
+     stop() {
+       const stream = video.srcObject;
+@@ -102,22 +146,3 @@ function waitVideoReady(video, timeoutMs = 4000) {
+   });
+ }
+ 
+-/**
+- * 把 getUserMedia 的异常翻译成中文提示。
+- * @param {any} err 原始异常
+- * @returns {string}
+- */
+-function describeError(err) {
+-  switch (err && err.name) {
+-    case 'NotAllowedError':
+-    case 'SecurityError':
+-      return '摄像头权限被拒绝，已切换为键盘模式（1 / 2 / 3）';
+-    case 'NotFoundError':
+-    case 'OverconstrainedError':
+-      return '没有检测到摄像头，已切换为键盘模式（1 / 2 / 3）';
+-    case 'NotReadableError':
+-      return '摄像头被其他程序占用，已切换为键盘模式（1 / 2 / 3）';
+-    default:
+-      return `摄像头不可用：${(err && err.message) || '未知错误'}，已切换为键盘模式`;
+-  }
+-}
+diff --git a/src/input/gesture.js b/src/input/gesture.js
+index 3ef4994..1547729 100644
+--- a/src/input/gesture.js
++++ b/src/input/gesture.js
+@@ -60,13 +60,20 @@ function stateOf(r, hi, lo) {
+ /**
+  * 单手关键点分类。
+  * 规则见设计稿 2.2：不确定态按「宽松侧」计入条件；同时命中多个手势视为歧义 → none。
++ *
++ * 剑指按 CONFIG.gesture.swordMode 取三档之一（伸指条件之外的逻辑完全一致）：
++ *   strict → 食指伸 + 中指/无名指/小指屈
++ *   middle → 食指伸 + 中指屈（无名指/小指不参与）
++ *   v      → 食指+中指伸 + 无名指/小指屈
++ *
+  * @param {Array<{x:number,y:number}>} L 21 个归一化关键点
+- * @param {{extendHi?:number,extendLo?:number}} [opt] 阈值覆盖（默认取 CONFIG）
+- * @returns {{name:'sword'|'fist'|'palm'|'none', ratios:number[], states:string[], palmW:number, ambiguous:boolean, dropped:boolean}}
++ * @param {{extendHi?:number,extendLo?:number,swordMode?:'strict'|'middle'|'v'}} [opt] 阈值/方案覆盖（默认取 CONFIG）
++ * @returns {{name:'sword'|'fist'|'palm'|'none', ratios:number[], states:string[], palmW:number, ambiguous:boolean, dropped:boolean, shape:'exact'|'loose'|'v'|'other'}}
+  */
+ export function classifyLandmarks(L, opt = {}) {
+   const hi = opt.extendHi ?? CONFIG.gesture.extendHi;
+   const lo = opt.extendLo ?? CONFIG.gesture.extendLo;
++  const swordMode = opt.swordMode ?? CONFIG.gesture.swordMode;
+   const pw = palmWidth(L);
+ 
+   // 手太远 / 太近：关键点不可信，整帧作废
+@@ -78,15 +85,23 @@ export function classifyLandmarks(L, opt = {}) {
+   const isExt = (i) => states[i] !== 'cur';
+   const isCur = (i) => states[i] !== 'ext';
+ 
++  // 三种剑指形态（与当前方案无关，始终统计，供 debug 判断要不要切方案）
++  const exact = isExt(0) && isCur(1) && isCur(2) && isCur(3);
++  const indexMiddleCur = isExt(0) && isCur(1);
++  const vShape = isExt(0) && isExt(1) && isCur(2) && isCur(3);
++  const shape = exact ? 'exact' : indexMiddleCur ? 'loose' : vShape ? 'v' : 'other';
++
++  const swordOk = swordMode === 'v' ? vShape : swordMode === 'middle' ? indexMiddleCur : exact;
++
+   const matches = [];
+-  if (isExt(0) && isCur(1) && isCur(2) && isCur(3)) matches.push('sword');
++  if (swordOk) matches.push('sword');
+   if (isCur(0) && isCur(1) && isCur(2) && isCur(3)) matches.push('fist');
+   const extCount = [0, 1, 2, 3].filter(isExt).length;
+   if (isExt(0) && isExt(1) && extCount >= 3) matches.push('palm');
+ 
+   const ambiguous = matches.length > 1;
+   const name = dropped || ambiguous || matches.length === 0 ? 'none' : matches[0];
+-  return { name, ratios, states, palmW: pw, ambiguous, dropped };
++  return { name, ratios, states, palmW: pw, ambiguous, dropped, shape };
+ }
+ 
+ /**
+@@ -132,6 +147,17 @@ function iso(p, aspect) {
+  * @property {boolean} aligned 高度与尺度是否对齐（排除两人的手）
+  */
+ 
++/**
++ * @typedef {Object} SignalState
++ * @property {number} noHandMs 连续无手时长（毫秒）
++ * @property {number} lowQualityMs 质量低于 minQuality 的累计时长（毫秒）
++ * @property {number} qualityEma 主手质量 EMA（0..1）
++ * @property {number} qualityGate 当前生效的施法质量门槛（降级后取 coach.fallbackMin）
++ * @property {boolean} degraded 是否处于「质量长期偏低 → 放宽门槛」降级态
++ * @property {number} recoverMs 质量恢复计时（用于退出降级）
++ * @property {'ok'|'no-hand'|'no-hand-long'|'too-far'|'too-near'|'low-quality'} hint 引导提示分级
++ */
++
+ /**
+  * @typedef {Object} GestureState
+  * @property {'none'|'sword'|'fist'|'palm'} name 主手手势（冻结时为 none）
+@@ -148,20 +174,28 @@ function iso(p, aspect) {
+  * @property {(HandSlot|null)[]} hands 两只手槽（0=画面左，1=画面右）
+  * @property {number} handCount 本帧手数
+  * @property {TwoHandState} two 双手状态
++ * @property {SignalState} signal 引导/降级信号（HUD 文案与质量门槛都读它）
+  * @property {number} primaryIndex 主手槽位（-1 表示没有手）
+  */
+ 
+ /**
+  * @typedef {Object} GestureStats
+- * @property {number} frames 已分类帧数
++ * @property {number} frames 已分类帧数（按手计）
++ * @property {number} validFrames 掌宽在 [minPalmSize,maxPalmSize] 内的帧数（形态占比的分母）
++ * @property {{exact:number,loose:number,v:number,other:number}} shapes 剑指形态计数（与当前方案无关）
+  * @property {Record<string,number>} raw 原始分类分布
+  * @property {Record<string,number>} fired 各手势触发的施法次数
+  * @property {number} ambiguous 同时命中多个手势的帧数（误判风险指标）
+  * @property {number} droppedSize 因掌宽超范围被丢弃的帧数
++ * @property {number} droppedFar 其中「手太远」（palmW < minPalmSize）
++ * @property {number} droppedNear 其中「手太近」（palmW > maxPalmSize）
++ * @property {number} lowQualityFrames 质量低于 minQuality 的帧数
++ * @property {number} qualityBlocked 达到保持时长但质量不足而未施法的次数
+  * @property {number} holdBlocked 达到保持时长但被防重触发闸门拦下的次数
+  * @property {number} flips 剑指↔张掌 相邻帧翻转次数（决定剑指方案的关键指标）
+  * @property {number} noHandFrames 未检测到手的帧数
+  * @property {number} twoFrames 两手掌都在场的帧数
++ * @property {number[]} distBuckets 双手掌距分布：≤enter / enter~freeze / freeze~exit / >exit
+  * @property {number} freezeFrames 单手被冻结的帧数
+  * @property {number} twoConfirm 进入合十确认的次数
+  * @property {number} twoCharge 进入蓄力的次数
+@@ -203,6 +237,15 @@ export function createGesture({ mapPoint, getDetectInterval }) {
+     hands: handSlots,
+     handCount: 0,
+     primaryIndex: -1,
++    signal: {
++      noHandMs: 0,
++      lowQualityMs: 0,
++      qualityEma: 0,
++      qualityGate: cfg.minQuality,
++      degraded: false,
++      recoverMs: 0,
++      hint: 'ok'
++    },
+     two: {
+       state: 'idle',
+       frozen: false,
+@@ -225,14 +268,21 @@ export function createGesture({ mapPoint, getDetectInterval }) {
+   /** @type {GestureStats} */
+   const stats = {
+     frames: 0,
++    validFrames: 0,
++    shapes: { exact: 0, loose: 0, v: 0, other: 0 },
+     raw: { none: 0, sword: 0, fist: 0, palm: 0 },
+     fired: { sword: 0, fist: 0, palm: 0, starfall: 0 },
+     ambiguous: 0,
+     droppedSize: 0,
++    droppedFar: 0,
++    droppedNear: 0,
++    lowQualityFrames: 0,
++    qualityBlocked: 0,
+     holdBlocked: 0,
+     flips: 0,
+     noHandFrames: 0,
+     twoFrames: 0,
++    distBuckets: [0, 0, 0, 0],
+     freezeFrames: 0,
+     twoConfirm: 0,
+     twoCharge: 0,
+@@ -247,6 +297,7 @@ export function createGesture({ mapPoint, getDetectInterval }) {
+   let missMs = 0;
+   let armed = false;          // 施法后置位，手势变化才复位（防「按住狂放」）
+   let blockedCounted = false;
++  let qualityBlockedCounted = false;
+   let quality = 0;
+   let palmW = 0;
+   let freezeElapsed = 0;      // 冻结已持续时长（超过 confirmMs 未确认则解除）
+@@ -282,6 +333,58 @@ export function createGesture({ mapPoint, getDetectInterval }) {
+     return [{ slot: p.x < CONFIG.view.w / 2 ? 0 : 1, hand }];
+   }
+ 
++  /**
++   * 汇总「看不到手 / 手太远太近 / 质量长期偏低」三类真机问题，产出可渲染的信号。
++   * 只影响提示与施法质量门槛，不改变手势判定顺序、投票与保持机制。
++   * @param {number} dt 帧间隔（秒）
++   * @param {HandSlot|null} hand 主手槽
++   */
++  function updateSignal(dt, hand) {
++    const sig = state.signal;
++    const k = cfg.coach;
++    const hasHand = state.handCount > 0;
++
++    sig.noHandMs = hasHand ? 0 : missMs;
++
++    if (hasHand && hand) {
++      const q = clamp(hand.quality || 0, 0, 1);
++      if (q > 0) {
++        sig.qualityEma = sig.qualityEma > 0 ? sig.qualityEma + (q - sig.qualityEma) * 0.2 : q;
++        if (q < cfg.minQuality) {
++          // 低质量累加；回到门槛以上时按 2 倍速回退，避免抖动时长期停在降级态
++          sig.lowQualityMs += dt * 1000;
++          sig.recoverMs = 0;
++        } else {
++          sig.lowQualityMs = Math.max(0, sig.lowQualityMs - dt * 2000);
++          sig.recoverMs += dt * 1000;
++        }
++      }
++    } else {
++      sig.qualityEma = 0;
++      sig.lowQualityMs = 0;
++      sig.recoverMs = 0;
++    }
++
++    // 降级：连续低质量 ≥ fallbackMs → 放宽施法质量门槛；恢复 ≥ recoverMs → 自动回到 minQuality
++    if (!sig.degraded && sig.lowQualityMs >= k.fallbackMs) sig.degraded = true;
++    if (sig.degraded && sig.recoverMs >= k.recoverMs) sig.degraded = false;
++    sig.qualityGate = sig.degraded ? k.fallbackMin : cfg.minQuality;
++
++    // 提示分级（优先级：无手 > 距离 > 质量）
++    if (!hasHand) {
++      sig.hint = sig.noHandMs >= k.keyboardMs ? 'no-hand-long'
++        : sig.noHandMs >= k.noHandMs ? 'no-hand' : 'ok';
++    } else if (hand && hand.palmW > 0 && hand.palmW < cfg.minPalmSize) {
++      sig.hint = 'too-far';
++    } else if (hand && hand.palmW > cfg.maxPalmSize) {
++      sig.hint = 'too-near';
++    } else if (sig.lowQualityMs >= k.lowQualityMs) {
++      sig.hint = 'low-quality';
++    } else {
++      sig.hint = 'ok';
++    }
++  }
++
+   /**
+    * 每帧更新（渲染帧率调用；识别帧由 frame.id 去重后参与投票）。
+    * @param {import('./tracker.js').HandFrame|null} frame 最新识别结果
+@@ -333,7 +436,15 @@ export function createGesture({ mapPoint, getDetectInterval }) {
+           lostMs: 0
+         };
+ 
+-        if (c.dropped) stats.droppedSize++;
++        if (c.dropped) {
++          stats.droppedSize++;
++          if (c.palmW < cfg.minPalmSize) stats.droppedFar++;
++          else stats.droppedNear++;
++        } else {
++          stats.validFrames++;
++          stats.shapes[c.shape]++;
++          if (score < cfg.minQuality) stats.lowQualityFrames++;
++        }
+         if (c.ambiguous) stats.ambiguous++;
+         stats.frames++;
+         stats.raw[c.dropped ? 'none' : c.name]++;
+@@ -396,6 +507,13 @@ export function createGesture({ mapPoint, getDetectInterval }) {
+     two.bothPalm = twoVisible && bothPalm;
+     two.aligned = twoVisible && aligned;
+     if (twoVisible && bothPalm) stats.twoFrames++;
++    // 掌距分布：调 1.8 / 2.2 / 2.4 三道门槛时看这四桶，而不是只看瞬时值
++    if (twoVisible && bothPalm && aligned && distRatio >= 0) {
++      const b = distRatio <= twoCfg.enterDist ? 0
++        : distRatio <= twoCfg.freezeDist ? 1
++          : distRatio <= twoCfg.exitDist ? 2 : 3;
++      stats.distBuckets[b]++;
++    }
+ 
+     const candidate = twoVisible && bothPalm && aligned && distRatio >= 0 && distRatio <= twoCfg.freezeDist;
+ 
+@@ -501,10 +619,16 @@ export function createGesture({ mapPoint, getDetectInterval }) {
+       }
+     }
+     state.primaryIndex = primaryIndex;
++
++    // ---- 引导信号：在冻结 / 彻底丢手的早退之前算，保证 HUD 任何时都有读数 ----
++    updateSignal(dt, primaryIndex >= 0 ? handSlots[primaryIndex] : null);
++
+     if (primaryIndex !== lastPrimary) {
+       lastPrimary = primaryIndex;
+       votes = [];
+       armed = false;
++      blockedCounted = false;
++      qualityBlockedCounted = false;
+       state.heldMs = 0;
+     }
+ 
+@@ -561,6 +685,7 @@ export function createGesture({ mapPoint, getDetectInterval }) {
+       state.heldMs = 0;
+       armed = false;
+       blockedCounted = false;
++      qualityBlockedCounted = false;
+     } else if (primary && !lost) {
+       state.heldMs += dt * 1000;
+     }
+@@ -571,8 +696,14 @@ export function createGesture({ mapPoint, getDetectInterval }) {
+ 
+     // 边沿触发：跨过 holdMs 的那一帧产生一次 fired
+     const nearReady = !!primary && !lost && name !== 'none' && state.heldMs >= cfg.holdMs;
+-    if (nearReady && !armed && state.quality >= cfg.minQuality) {
+-      if (now - state.lastCastAt >= cfg.retriggerGuardMs) {
++    if (nearReady && !armed) {
++      if (state.quality < state.signal.qualityGate) {
++        // 质量不足：不施法，单独计数（区分「环境差」与「防重触发闸门」两类拦截）
++        if (!qualityBlockedCounted) {
++          qualityBlockedCounted = true;
++          stats.qualityBlocked++;
++        }
++      } else if (now - state.lastCastAt >= cfg.retriggerGuardMs) {
+         state.fired = true;
+         armed = true;
+         state.lastCastAt = now;
+@@ -617,6 +748,7 @@ export function createGesture({ mapPoint, getDetectInterval }) {
+     missMs = 0;
+     armed = false;
+     blockedCounted = false;
++    qualityBlockedCounted = false;
+     quality = 0;
+     palmW = 0;
+     freezeElapsed = 0;
+@@ -652,16 +784,35 @@ export function createGesture({ mapPoint, getDetectInterval }) {
+       fired: false,
+       cancelEvent: null
+     });
++    Object.assign(state.signal, {
++      noHandMs: 0,
++      lowQualityMs: 0,
++      qualityEma: 0,
++      qualityGate: cfg.minQuality,
++      degraded: false,
++      recoverMs: 0,
++      hint: 'ok'
++    });
+ 
+     stats.frames = 0;
++    stats.validFrames = 0;
++    for (const k of Object.keys(stats.shapes)) stats.shapes[k] = 0;
+     for (const k of Object.keys(stats.raw)) stats.raw[k] = 0;
+     for (const k of Object.keys(stats.fired)) stats.fired[k] = 0;
+     stats.ambiguous = 0;
+     stats.droppedSize = 0;
++    stats.droppedFar = 0;
++    stats.droppedNear = 0;
++    stats.lowQualityFrames = 0;
++    stats.qualityBlocked = 0;
+     stats.holdBlocked = 0;
+     stats.flips = 0;
+     stats.noHandFrames = 0;
+     stats.twoFrames = 0;
++    stats.distBuckets[0] = 0;
++    stats.distBuckets[1] = 0;
++    stats.distBuckets[2] = 0;
++    stats.distBuckets[3] = 0;
+     stats.freezeFrames = 0;
+     stats.twoConfirm = 0;
+     stats.twoCharge = 0;
+diff --git a/src/input/simhand.js b/src/input/simhand.js
+index a07d1bf..f9f3606 100644
+--- a/src/input/simhand.js
++++ b/src/input/simhand.js
+@@ -21,7 +21,8 @@ const CUR_ANGLES = [55, 130, 205].map((d) => (d * Math.PI) / 180);
+ /**
+  * 生成一只合成手的 21 个归一化关键点。
+  * @param {Object} opt
+- * @param {'sword'|'fist'|'palm'|'v'} [opt.gesture] 目标姿态；'v' = 食指+中指（应被判为无手势）
++ * @param {'sword'|'fist'|'palm'|'v'|'loose'} [opt.gesture] 目标姿态；
++ *   'v' = 食指+中指（验证 ?sword=v）；'loose' = 食指伸+中指屈+无名小指伸（验证 ?sword=middle）
+  * @param {number} [opt.cx] 掌心归一化 x
+  * @param {number} [opt.cy] 掌心归一化 y
+  * @param {number} [opt.roll] 手部旋转（弧度）
+@@ -35,7 +36,9 @@ export function makeHandLandmarks(opt = {}) {
+     sword: [1, 0, 0, 0],
+     fist: [0, 0, 0, 0],
+     palm: [1, 1, 1, 1],
+-    v: [1, 1, 0, 0]
++    v: [1, 1, 0, 0],
++    // 食指伸 + 中指屈 + 无名指/小指伸：strict 下应为 none，middle 下应为 sword（用来对比三档方案）
++    loose: [1, 0, 1, 1]
+   }[gesture] || [0, 0, 0, 0];
+ 
+   const pts = new Array(21);
+@@ -210,7 +213,8 @@ export function createSimHand(opt = {}) {
+   }
+ 
+   const switchMs = opt.switchMs ?? 2400;
+-  const seq = ['sword', 'v', 'fist', 'v', 'palm', 'v'];
++  // 'v' 与 'loose' 是两档替代方案的样本：strict 下都判 none，?sword=v / ?sword=middle 下应变为 sword
++  const seq = ['sword', 'v', 'fist', 'loose', 'palm', 'v'];
+   let lastIdx = -1;
+ 
+   return {
+diff --git a/src/main.js b/src/main.js
+index 0e0284a..197239d 100644
+--- a/src/main.js
++++ b/src/main.js
+@@ -33,6 +33,13 @@ const guideTitle = document.getElementById('guideTitle');
+ const guideDesc = document.getElementById('guideDesc');
+ const guideDots = document.getElementById('guideDots');
+ 
++/** 剑指引导文案随方案切换（默认 strict；?sword=middle|v 时口径同步改，避免教错姿势） */
++const SWORD_GUIDE = {
++  strict: '只伸食指，中指 / 无名指 / 小指全部收起，保持 0.2 秒。飞弹自动锁定最近的敌人。嫌麻烦也可以直接按数字键 1。',
++  middle: '伸出食指、中指自然弯曲即可（无名指 / 小指随意），保持 0.2 秒。飞弹自动锁定最近的敌人。也可以按数字键 1。',
++  v: '食指与中指一起伸出（V 字），无名指 / 小指收起，保持 0.2 秒。飞弹自动锁定最近的敌人。也可以按数字键 1。'
++};
++
+ /** 引导卡内容（设计稿 4.5：三步，每步 3s，可跳过） */
+ const GUIDE_CARDS = [
+   {
+@@ -41,7 +48,7 @@ const GUIDE_CARDS = [
+   },
+   {
+     title: '食指伸出 → 奥术飞弹',
+-    desc: '只伸食指，保持 0.2 秒。飞弹自动锁定最近的敌人。嫌麻烦也可以直接按数字键 1。'
++    desc: SWORD_GUIDE[CONFIG.gesture.swordMode] || SWORD_GUIDE.strict
+   },
+   {
+     title: '握拳 → 烈焰冲击',
+@@ -67,6 +74,8 @@ let keyboard = null;
+ 
+ /** @type {'camera'|'keyboard'|'sim'} 当前输入模式 */
+ let mode = 'keyboard';
++/** 输入降级说明：摄像头/识别组件失败原因，HUD 底部常驻显示 */
++let inputNote = '';
+ let lastFrame = null;
+ let lastDetectAt = 0;
+ let lastCastGlobal = -1e9;
+@@ -138,17 +147,21 @@ async function prepareInput() {
+     await camera.start();
+   } catch (err) {
+     mode = 'keyboard';
+-    hud.toast(camera.error || '摄像头不可用，已切换键盘模式');
++    inputNote = camera.error || '摄像头不可用';
++    hud.setLoading(inputNote);
++    hud.toast(`${inputNote}（已切键盘模式：1 / 2 / 3 / Q 可用）`);
+     return;
+   }
+   try {
+     tracker = await createTracker((text) => hud.setLoading(text));
+     mode = 'camera';
++    inputNote = '';
+     hud.setLoading(`识别组件就绪（${tracker.delegate}）`);
+   } catch (err) {
+     console.error('[main] 识别组件加载失败', err);
+     mode = 'keyboard';
+-    hud.toast('识别组件加载失败，可用键盘 1/2/3 游玩');
++    inputNote = '识别组件加载失败';
++    hud.toast('识别组件加载失败，已切键盘模式（1 / 2 / 3 / Q）');
+   }
+ }
+ 
+@@ -392,7 +405,8 @@ function frame(now) {
+     renderMs,
+     detectMs,
+     intervalMs: detectInterval,
+-    stats: gesture.stats
++    stats: gesture.stats,
++    note: inputNote
+   });
+ }
+ 
+@@ -428,6 +442,9 @@ window.__handMagic = {
+     },
+     starfallCd: +G.cooldowns.starfall.toFixed(2),
+     recovery: +G.recoveryLeft.toFixed(2),
++    swordMode: CONFIG.gesture.swordMode,
++    inputNote,
++    signal: { ...gesture.state.signal },
+     video: camera.video ? {
+       w: camera.video.videoWidth,
+       h: camera.video.videoHeight,
+diff --git a/src/ui/hud.js b/src/ui/hud.js
+index 79c11c2..a110b43 100644
+--- a/src/ui/hud.js
++++ b/src/ui/hud.js
+@@ -54,17 +54,22 @@ export function createHud() {
+   };
+ 
+   /**
+-   * 依据手势与冷却组装底部状态文案。
+-   * 双手状态优先于单手（与判定顺序一致）。
++   * 依据手势、引导信号与冷却组装底部状态文案。
++   * 双手状态优先于单手（与判定顺序一致）；无手/距离/质量这类环境问题优先于手势提示，
++   * 这样玩家看得到"现在该做什么"，而不是永远停在"识别中…"。
+    * @param {import('../input/gesture.js').GestureState} gs
+    * @param {import('../game/state.js').GameState} G
+    * @param {string} mode 输入模式
+    * @param {number} now
++   * @param {string} [note] 输入降级说明（摄像头失败原因等）
+    * @returns {{text:string, progress:number}}
+    */
+-  function statusOf(gs, G, mode, now) {
++  function statusOf(gs, G, mode, now, note) {
+     if (mode === 'keyboard') {
+-      return { text: '键盘模式 · 1 / 2 / 3 施法，Q 星陨', progress: 0 };
++      return {
++        text: note ? `${note} · 键盘 1/2/3/Q 可用` : '键盘模式 · 1 / 2 / 3 施法，Q 星陨',
++        progress: 0
++      };
+     }
+ 
+     // 双手：蓄力 / 冻结（合十确认与悬停）
+@@ -77,8 +82,27 @@ export function createHud() {
+       return { text: `✷ 星陨 · ${hint}`, progress: gs.two.progress };
+     }
+ 
++    // 环境信号：无手 / 太远太近 / 质量偏低（阈值在 CONFIG.gesture.coach）
++    const sig = gs.signal || { hint: 'ok' };
+     const handAlive = now - gs.lastSeenAt < CONFIG.gesture.trailHoldMs;
+-    if (!handAlive) return { text: '把手放进画面', progress: 0 };
++    if (sig.hint === 'no-hand-long') {
++      return { text: '没看到手 · 可按 1 / 2 / 3 键盘施法，Q 星陨', progress: 0 };
++    }
++    if (!handAlive || sig.hint === 'no-hand') {
++      return { text: '把手放进画面 · 掌心朝摄像头，距离一臂左右', progress: 0 };
++    }
++    if (sig.hint === 'too-far') {
++      return { text: '手太远了 · 靠近镜头，让手掌约占画面 1/3', progress: 0 };
++    }
++    if (sig.hint === 'too-near') {
++      return { text: '手太近了 · 后退一点，让整只手都进画面', progress: 0 };
++    }
++    if (sig.hint === 'low-quality' && gs.name === 'none') {
++      return {
++        text: sig.degraded ? '识别质量偏低 · 已放宽判定，调亮光线会更稳' : '识别质量偏低 · 调亮光线 / 掌心朝向摄像头',
++        progress: 0
++      };
++    }
+ 
+     // 双手都在但距离不够：给出"靠近"提示（真机最常见卡点）
+     if (gs.handCount === 2 && gs.two.bothPalm && gs.two.distRatio > CONFIG.twoHand.freezeDist && gs.two.distRatio <= 4.5) {
+@@ -91,7 +115,10 @@ export function createHud() {
+ 
+     const meta = SPELL_META[gs.name];
+     const cd = G.cooldowns[gs.name];
+-    const tail = gs.handCount === 1 && G.cooldowns.starfall <= 0 ? '｜双手合十放星陨' : '';
++    const tails = [];
++    if (gs.handCount === 1 && G.cooldowns.starfall <= 0) tails.push('双手合十放星陨');
++    if (gs.signal && gs.signal.degraded) tails.push('质量偏低·已放宽');
++    const tail = tails.length ? `｜${tails.join('｜')}` : '';
+     if (cd > 0) return { text: `${meta.glyph} ${meta.name} · 冷却 ${cd.toFixed(1)}s${tail}`, progress: 1 };
+     if (gs.heldMs < CONFIG.gesture.holdMs) {
+       return { text: `${meta.glyph} ${meta.name} · 保持一下…${tail}`, progress: gs.progress };
+@@ -141,6 +168,7 @@ export function createHud() {
+      * @param {number} info.renderMs
+      * @param {number} info.detectMs
+      * @param {import('../input/gesture.js').GestureStats} info.stats
++     * @param {string} [info.note] 输入降级说明（权限失败原因等）
+      */
+     update(G, gs, now, info) {
+       // 血量
+@@ -212,7 +240,7 @@ export function createHud() {
+       }
+ 
+       // 底部状态
+-      const st = statusOf(gs, G, info.mode, now);
++      const st = statusOf(gs, G, info.mode, now, info.note);
+       if (st.text !== cache.status) {
+         cache.status = st.text;
+         statusTxt.textContent = st.text;
+@@ -224,22 +252,28 @@ export function createHud() {
+         statusBar.style.display = 'none';
+       }
+ 
+-      // 调试面板（含手势误判统计）
++      // 调试面板（含手势误判统计与引导/降级读数）
+       if (CONFIG.debug && now - cache.dbgAt > 120) {
+         cache.dbgAt = now;
+         const s = info.stats;
++        const sig = gs.signal || { hint: 'ok' };
+         const total = Math.max(1, s.frames);
++        const valid = Math.max(1, s.validFrames);
+         const nonePct = ((s.raw.none / total) * 100).toFixed(0);
++        const pctOf = (n) => `${((n / valid) * 100).toFixed(0)}%`;
+         const swordTotal = s.raw.sword + s.raw.palm;
+         const flipRate = swordTotal > 0 ? ((s.flips / swordTotal) * 100).toFixed(0) : '0';
++        const b = s.distBuckets || [0, 0, 0, 0];
+         const dbg = [
+-          `fps ${info.fps.toFixed(0)}  render ${info.renderMs.toFixed(1)}ms  detect ${info.detectMs.toFixed(1)}ms  ${info.intervalMs ?? '-'}ms/帧`,
++          `fps ${info.fps.toFixed(0)}  render ${info.renderMs.toFixed(1)}ms  detect ${info.detectMs.toFixed(1)}ms  ${info.intervalMs ?? '-'}ms/帧  模式 ${info.mode}  剑指 ${CONFIG.gesture.swordMode}  提示 ${sig.hint}`,
+           `手数 ${gs.handCount}  主手 ${gs.primaryIndex}  手势 ${gs.name} (raw ${gs.rawName})  held ${gs.heldMs.toFixed(0)}ms  prog ${gs.progress.toFixed(2)}`,
+-          `quality ${gs.quality.toFixed(2)}  palmW ${gs.palmW.toFixed(3)}  敌人 ${G.enemies.length}`,
+-          `双手 ${gs.two.state}  掌距 ${gs.two.distRatio.toFixed(2)}×S (1.8/2.2/2.4)  掌对齐 ${gs.two.aligned ? 'Y' : 'N'}  冻结 ${gs.two.frozen ? 'Y' : 'N'}`,
++          `quality ${gs.quality.toFixed(2)}/${sig.qualityGate.toFixed(2)}  EMA ${sig.qualityEma.toFixed(2)}  palmW ${gs.palmW.toFixed(3)} (${CONFIG.gesture.minPalmSize}~${CONFIG.gesture.maxPalmSize})  降级 ${sig.degraded ? 'Y' : 'N'}  敌人 ${G.enemies.length}`,
++          `信号 无手 ${sig.noHandMs.toFixed(0)}ms  低质量 ${sig.lowQualityMs.toFixed(0)}ms  低质量帧 ${s.lowQualityFrames}/${s.frames}`,
++          `双手 ${gs.two.state}  掌距 ${gs.two.distRatio.toFixed(2)}×S (1.8/2.2/2.4)  掌对齐 ${gs.two.aligned ? 'Y' : 'N'}  冻结 ${gs.two.frozen ? 'Y' : 'N'}  分布 ${b[0]}/${b[1]}/${b[2]}/${b[3]}`,
+           `冷却 剑${G.cooldowns.sword.toFixed(2)} 拳${G.cooldowns.fist.toFixed(2)} 掌${G.cooldowns.palm.toFixed(2)} 陨${G.cooldowns.starfall.toFixed(2)} 后摇${(G.recoveryLeft ?? 0).toFixed(2)}`,
+-          `统计 帧 ${s.frames}  none ${nonePct}%  歧义 ${s.ambiguous}  丢帧 ${s.droppedSize}  双手帧 ${s.twoFrames}`,
+-          `触发 剑${s.fired.sword} 拳${s.fired.fist} 掌${s.fired.palm} 陨${s.fired.starfall}  闸门拦 ${s.holdBlocked}`,
++          `统计 帧 ${s.frames}  有效 ${s.validFrames}  none ${nonePct}%  歧义 ${s.ambiguous}  丢帧 ${s.droppedSize}(远${s.droppedFar}/近${s.droppedNear})  双手帧 ${s.twoFrames}`,
++          `剑指形态 严格 ${pctOf(s.shapes.exact)}  宽松 ${pctOf(s.shapes.loose)}  V字 ${pctOf(s.shapes.v)}  其它 ${pctOf(s.shapes.other)}  （?sword=middle/v 可多吃宽松/V）`,
++          `触发 剑${s.fired.sword} 拳${s.fired.fist} 掌${s.fired.palm} 陨${s.fired.starfall}  闸门拦 ${s.holdBlocked}  质量拦 ${s.qualityBlocked}`,
+           `双手 确认 ${s.twoConfirm}  蓄力 ${s.twoCharge}  释放 ${s.twoRelease}  中断 ${s.twoCancel.lost}/${s.twoCancel.separated}/${s.twoCancel.pose} (丢手/分开/换姿)  暂停 ${s.twoPauseMs.toFixed(0)}ms`,
+           `冻结帧 ${s.freezeFrames}  剑指↔张掌翻转 ${s.flips} (${flipRate}%)`
+         ].join('\n');
+diff --git a/start.sh b/start.sh
+index a4ebc2b..18628bb 100755
+--- a/start.sh
++++ b/start.sh
+@@ -10,5 +10,6 @@ echo "调试面板      →  http://localhost:${PORT}/?debug=1"
+ echo "单手合成验证  →  http://localhost:${PORT}/?debug=1&simhand=1"
+ echo "双手合成验证  →  http://localhost:${PORT}/?debug=1&simtwo=1"
+ echo "仅键盘模式    →  http://localhost:${PORT}/?keyonly=1&debug=1"
++echo "剑指方案切换  →  ?sword=strict（默认）/ middle / v"
+ echo "按 Ctrl+C 停止"
+ exec python3 -m http.server "${PORT}"
+-- 
+2.47.3
+
