@@ -139,7 +139,7 @@ quality / 当前质量门槛 / 质量 EMA / palmW、**双手状态 / 掌距×S /
 ```
 index.html            三层容器：底图 canvas / 骨架 canvas / DOM HUD + 菜单、引导、结算
 start.sh              本地静态服务器（python3 -m http.server）
-vendor/mediapipe/     自托管识别依赖：vision_bundle.mjs、wasm/、hand_landmarker.task
+vendor/mediapipe/     自托管识别依赖：vision_bundle.js、wasm/、hand_landmarker.task
 src/main.js           装配 + 主循环 + 相位调度 + 输入汇聚 + 双手事件
 src/config.js         唯一数值来源（阈值、冷却、双手门槛、降档策略），支持 URL 覆盖
 src/input/            camera（采集）/ tracker（双手识别 + 降档）/ gesture（双手优先判定）/ keyboard（兜底）/ simhand（合成手部）

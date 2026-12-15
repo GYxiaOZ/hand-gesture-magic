@@ -34,7 +34,9 @@ import { CONFIG } from '../config.js';
  */
 export async function createTracker(onProgress = () => {}) {
   onProgress('正在加载识别组件…');
-  const mp = await import('../../vendor/mediapipe/vision_bundle.mjs');
+  // 用 .js 而不是 .mjs：静态托管（如本项目的部署环境）会把 .mjs 当 binary/octet-stream 返回，
+  // 浏览器会拒绝把它当模块执行（"Expected a JavaScript-or-Wasm module script"）。
+  const mp = await import('../../vendor/mediapipe/vision_bundle.js');
   const fileset = await mp.FilesetResolver.forVisionTasks('./vendor/mediapipe/wasm');
 
   const create = (delegate) => mp.HandLandmarker.createFromOptions(fileset, {

@@ -36,7 +36,7 @@ var S = {
   frame: 0,
   detectEveryFrame: false,
   mirror: false,
-  mode: 'cover', // cover | contain
+  mode: 'contain', // contain | cover（默认 contain：真机竖屏帧铺满横屏画布会裁掉 79%，只剩帧中央一条）
   rotate: 0, // 0 | 90
   rotateManual: false,
   lastRotate: 0,
@@ -686,8 +686,12 @@ function fitRect(target, aspect, mode) {
  * 相机画面绘制参数。
  *
  * 规则（面板上会写明当前采用哪条）：
- *   cover  「铺满优先」→ 目标矩形 = **整块画布**，一维恰等画布，另一维溢出（右侧被面板遮住）
- *   contain「完整优先」→ 目标矩形 = **左侧视频栏**，一维恰等视频栏，另一维留黑边
+ *   contain「完整优先」（默认）→ 目标矩形 = **左侧视频栏**，一维恰等视频栏，另一维留黑边
+ *   cover  「铺满优先」→ 目标矩形 = **整块画布**，一维恰等画布，另一维溢出（被面板遮住）
+ *
+ * 真机读数（画布 870×400，video 720×1568）说明 cover 的代价：dst 变成 870×1895、y=-747，
+ * 只剩帧中央 21%（等效放大 4.7 倍），手被裁得只剩中间一段 —— 这才是"比例看着很奇怪"的原因，
+ * 不是拉伸（比例两边相等）。所以默认走 contain，cover 留作对照。
  *
  * 另外同时算出「期望 dst」（按定义）与「实际 dst」（由真正传给 drawImage 的参数反推），
  * 两者不一致就说明代码里出现了不该有的偏移，面板会标红。
@@ -703,20 +707,21 @@ function buildVideoInfo() {
     return { ready: false, note: 'video 尺寸读不到（videoWidth/width 均为 0）' };
   }
 
-  var framePortrait = vh > vw;
-  var canvasPortrait = cssH > cssW;
-
-  // 方向：只看实际数值。帧方向与画布方向不一致时默认 rot=90（把长边对上长边）；
-  // 一旦点过「旋转」按钮就锁定为手动值。
-  var autoRotate = framePortrait !== canvasPortrait;
-  var rotate = S.rotateManual ? S.rotate : autoRotate ? 90 : 0;
-  var rotateWhy = S.rotateManual ? '手动' : autoRotate ? '自动:帧/画布方向不符' : '自动:方向一致';
+  // 方向：真机读数证明平台给的帧本身就是「显示方向」（rot0 时手是正的），
+  // 所以不能再按 vw/vh 与画布方向去猜 90°（那个猜测会把画面转横，手反而躺倒）。
+  // 需要旋转时点「旋转」按钮手动切，并且只依据 vw/vh 的实际数值算有效尺寸。
+  var rotate = S.rotate;
+  var rotateWhy = S.rotateManual ? '手动' : '默认0';
 
   var ew = rotate === 90 ? vh : vw;
   var eh = rotate === 90 ? vw : vh;
   var aspect = ew / eh;
 
-  var vr = layout.video;
+  // 布局跟着画面比例走：竖向帧收窄视频栏，contain 时正好铺满高度（触摸命中也用这份）
+  var L = drawMod.layout(cssW, cssH, aspect);
+  layout = L;
+
+  var vr = L.video;
   var target =
     S.mode === 'cover'
       ? { x: 0, y: 0, w: cssW, h: cssH }

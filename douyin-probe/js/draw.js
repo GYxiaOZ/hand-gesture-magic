@@ -89,11 +89,18 @@ function wrap(ctx, text, maxW) {
  * 计算布局。app.js 用返回的 rect 做触摸命中。
  * @param {number} W 画布宽（CSS px）
  * @param {number} H 画布高（CSS px）
+ * @param {number} [frameAspect] 画面有效宽高比（旋转后的 ew/eh）；不传按横屏画面处理
  * @returns {Object}
  */
-function layout(W, H) {
+function layout(W, H, frameAspect) {
   var pad = Math.max(6, Math.round(H * 0.018));
   var leftW = Math.round(W * 0.56);
+  // 竖向画面（aspect<1）时按画面宽度收窄视频栏：高度铺满后两侧不再留大片黑边。
+  // 横向画面沿用 56% 宽；下限 12% 防止极端窄帧把视频栏压成一条缝。
+  if (frameAspect && frameAspect < 1) {
+    var fitW = Math.round((H - pad * 2) * frameAspect) + pad * 2;
+    leftW = Math.max(Math.round(W * 0.12), Math.min(leftW, fitW));
+  }
   var base = Math.max(11, Math.min(15, Math.round(H * 0.030)));
   var lineH = Math.round(base * 1.34);
   return {
@@ -114,7 +121,8 @@ function layout(W, H) {
  * @returns {Array<Object>} 按钮矩形 + id，供触摸命中
  */
 function draw(ctx, W, H, V) {
-  var L = layout(W, H);
+  // 布局必须与 app.js 的 buildVideoInfo() 用同一个宽高比算，否则触摸命中的面板区会错位
+  var L = layout(W, H, V.video && V.video.ready ? V.video.frameAspect : 0);
   var btnH = Math.max(26, Math.round(L.lineH * 1.9));
   var btnGap = Math.round(L.pad * 0.8);
   var btnCols = 3;
@@ -260,19 +268,20 @@ function drawVideo(ctx, L, V) {
     drawHand(ctx, L, info, V.hands[h]);
   }
 
-  // 左上角标签
+  // 左上角标签：竖向帧下视频栏只有 177px 宽，写成 3 行短句，避免被右侧面板盖掉半截
   font(ctx, L.base, false);
+  var tagLines = [
+    'video ' + info.vw + '×' + info.vh,
+    info.mode + ' · rot' + info.rotate,
+    info.space + ' · maxAbs=' + info.maxAbs.toFixed(1)
+  ];
   ctx.fillStyle = 'rgba(0,0,0,0.6)';
-  var tagW = Math.min(r.w - 12, 380);
-  roundRect(ctx, r.x + 6, r.y + 6, tagW, L.lineH + 8, 4);
+  roundRect(ctx, r.x + 6, r.y + 6, r.w - 12, tagLines.length * L.lineH + 8, 4);
   ctx.fill();
   ctx.fillStyle = COLORS.accent;
-  ctx.fillText(
-    'video ' + info.vw + '×' + info.vh + ' · ' + info.mode + ' · rot' + info.rotate +
-    ' · ' + info.space + ' · maxAbs=' + info.maxAbs.toFixed(1),
-    r.x + 12,
-    r.y + 10
-  );
+  for (var t = 0; t < tagLines.length; t++) {
+    ctx.fillText(tagLines[t], r.x + 12, r.y + 10 + t * L.lineH);
+  }
 }
 
 /**
