@@ -1,0 +1,10 @@
+{
+  "description": "抖音小游戏 · 手势识别探针（真机验证用，勿用于生产）",
+  "appid": "tt0000000000000000",
+  "projectname": "douyin-gesture-probe",
+  "setting": {
+    "es6": true,
+    "minified": false,
+    "urlCheck": false
+  }
+}
