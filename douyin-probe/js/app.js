@@ -36,6 +36,11 @@ var S = {
   frame: 0,
   detectEveryFrame: false,
   mirror: false,
+  mode: 'cover', // cover | contain
+  rotate: 0, // 0 | 90
+  rotateManual: false,
+  lastRotate: 0,
+  lastStrategy: '',
   buttons: [],
   lastDetect: null,
   lastSpace: null,
@@ -208,6 +213,13 @@ function onButton(id) {
   } else if (id === 'mirror') {
     S.mirror = !S.mirror;
     log.push('[ui] 镜像=' + S.mirror);
+  } else if (id === 'mode') {
+    S.mode = S.mode === 'cover' ? 'contain' : 'cover';
+    log.push('[ui] 缩放模式=' + S.mode);
+  } else if (id === 'rotate') {
+    S.rotate = S.lastRotate === 90 ? 0 : 90;
+    S.rotateManual = true;
+    log.push('[ui] 旋转=' + S.rotate + '（手动，不再自动判断）');
   } else if (id === 'cadence') {
     S.detectEveryFrame = !S.detectEveryFrame;
     log.push('[ui] 检测频率=' + (S.detectEveryFrame ? '每帧' : '每4帧'));
@@ -298,9 +310,33 @@ function bestSpace(res) {
  */
 function buildViewModel() {
   var info = env.systemInfo();
+  var prev = S.lastDetect;
+  // 包围盒坐标系：与关键点分开判断，避免两者不同源时互相掩盖
+  S.lastBboxSpace = prev && prev.hands.length ? bboxSpaceOf(prev.hands[0].bbox) : 'none';
   var videoInfo = buildVideoInfo();
   var infoLines = [];
   var raw = stats.raw();
+
+  // 策略变化时落一条日志，复制报告里能直接看到"哪一刻换的"
+  var strategyStr = videoInfo.ready
+    ? videoInfo.mode + '/rot' + videoInfo.rotate + '(' + videoInfo.rotateWhy + ')'
+    : 'n/a';
+  S.lastRotate = videoInfo.ready ? videoInfo.rotate : 0;
+  if (strategyStr !== S.lastStrategy) {
+    S.lastStrategy = strategyStr;
+    S.lastGeo = videoInfo.ready
+      ? 'video=' + videoInfo.vw + 'x' + videoInfo.vh +
+        ' canvas=' + cssW + 'x' + cssH +
+        ' panel=' + Math.round(layout.video.w) + 'x' + Math.round(layout.video.h) +
+        ' dst=' + Math.round(videoInfo.drawW) + 'x' + Math.round(videoInfo.drawH) +
+        ' frameAspect=' + videoInfo.frameAspect.toFixed(3) +
+        ' dstAspect=' + videoInfo.dstAspect.toFixed(3)
+      : '';
+    log.push('[view] 绘制策略=' + strategyStr);
+    if (videoInfo.ready) {
+      log.push('[view] ' + S.lastGeo);
+    }
+  }
 
   infoLines.push({ text: '抖音小游戏手势探针 v1', color: 'accent', bold: true });
   infoLines.push({
@@ -333,6 +369,31 @@ function buildViewModel() {
     color: cam.ready() ? 'ok' : 'err'
   });
 
+  // ---- 画面几何：这是"比例不对"自查的第一现场 ----
+  if (videoInfo.ready) {
+    infoLines.push({
+      text:
+        '画布 ' + cssW + '×' + cssH + ' · video ' + videoInfo.vw + '×' + videoInfo.vh +
+        ' · 有效 ' + videoInfo.ew + '×' + videoInfo.eh,
+      color: 'text'
+    });
+    infoLines.push({
+      text:
+        '策略 ' + videoInfo.mode + ' · rot=' + videoInfo.rotate + '(' + videoInfo.rotateWhy + ')' +
+        ' · 比例 ' + videoInfo.frameAspect.toFixed(3) + '/' + videoInfo.dstAspect.toFixed(3),
+      color: Math.abs(videoInfo.frameAspect - videoInfo.dstAspect) < 0.01 ? 'ok' : 'err'
+    });
+    infoLines.push({
+      text:
+        'src(0,0,' + videoInfo.vw + ',' + videoInfo.vh + ') → dst(' +
+        Math.round(videoInfo.drawX) + ',' + Math.round(videoInfo.drawY) + ',' +
+        Math.round(videoInfo.drawW) + ',' + Math.round(videoInfo.drawH) + ')',
+      color: 'dim'
+    });
+  } else {
+    infoLines.push({ text: '画面不可用: ' + (videoInfo.note || ''), color: 'err' });
+  }
+
   infoLines.push({
     text:
       'fps ' + S.fps + ' · 检测 ' + (S.detectEveryFrame ? '每帧' : '4帧/次') +
@@ -359,7 +420,7 @@ function buildViewModel() {
       infoLines.push({
         text:
           '手' + i + ' 点' + h.points.length + '(' + h.pointsField + ')' +
-          ' 框' + (h.bbox ? '有' : '无') + '(' + h.bboxField + ')' +
+          ' 框' + (h.bbox ? '有' : '无') + '(' + h.bboxField + '/坐标系=' + bboxSpaceOf(h.bbox) + ')' +
           ' act=' + (h.actionsRaw === null ? '无' : JSON.stringify(h.actionsRaw)) + '(' + h.actionsType + ')' +
           ' seq=' + (h.seqAction === undefined ? '无' : h.seqAction),
         color: 'accent'
@@ -382,6 +443,8 @@ function buildViewModel() {
     { id: 'dump', label: '抓一帧' },
     { id: 'reset', label: '重置计数' },
     { id: 'mirror', label: '镜像:' + (S.mirror ? '开' : '关'), active: S.mirror },
+    { id: 'mode', label: '缩放:' + S.mode, active: S.mode === 'contain' },
+    { id: 'rotate', label: '旋转:' + S.lastRotate, active: S.lastRotate === 90 },
     { id: 'cadence', label: S.detectEveryFrame ? '检测:每帧' : '检测:4帧', active: S.detectEveryFrame },
     { id: 'beautify', label: '美颜:' + (f.beautify ? '开' : '关'), active: f.beautify },
     { id: 'gesture', label: 'gesture:' + (f.gesture ? '开' : '关'), active: f.gesture },
@@ -406,7 +469,13 @@ function pickVal(list, name) {
 }
 
 /**
- * 相机画面绘制参数（cover 裁剪在 draw.js 里用源矩形实现）。
+ * 相机画面绘制参数。
+ *
+ * 三条硬约束（上一版"比例不对"就是这里出的问题）：
+ *  1. 目标矩形一律由「真实宽高比」算出，drawImage 只用 5 参数（源=整帧），
+ *     不存在"9 参数不支持就退回拉伸"的失真路径；
+ *  2. cover 的溢出交给画布边界与后面的面板遮住，不再用源矩形裁剪（少一次出错机会）；
+ *  3. 旋转只依据 vw/vh 的实际数值判断，并把采用的策略写进返回值，面板与日志都显示。
  */
 function buildVideoInfo() {
   if (!cam.ready()) {
@@ -418,24 +487,84 @@ function buildVideoInfo() {
   if (!vw || !vh) {
     return { ready: false, note: 'video 尺寸读不到（videoWidth/width 均为 0）' };
   }
+
   var r = layout.video;
-  var scale = Math.max(r.w / vw, r.h / vh);
-  var visW = r.w / scale;
-  var visH = r.h / scale;
+  var framePortrait = vh > vw;
+  var panelPortrait = r.h > r.w;
+
+  // 方向判断：只看实际数值。帧方向与面板方向不一致时，默认旋转 90° 把长边对上长边；
+  // 用户一旦点过「旋转」按钮就改为手动，不再自动覆盖。
+  var autoRotate = framePortrait !== panelPortrait;
+  var rotate = S.rotateManual ? S.rotate : autoRotate ? 90 : 0;
+  var rotateWhy = S.rotateManual ? '手动' : autoRotate ? '自动:帧/面板方向不符' : '自动:方向一致';
+
+  var ew = rotate === 90 ? vh : vw;
+  var eh = rotate === 90 ? vw : vh;
+
+  var scale = S.mode === 'contain' ? Math.min(r.w / ew, r.h / eh) : Math.max(r.w / ew, r.h / eh);
+  var dw = ew * scale;
+  var dh = eh * scale;
+  var cx = r.x + r.w / 2;
+  var cy = r.y + r.h / 2;
+  var dx = cx - dw / 2;
+  var dy = cy - dh / 2;
+
+  // drawImage 实际收到的矩形：旋转 90° 时是在「旋转后的局部坐标系」里给的，宽高互换
+  var drawX = rotate === 90 ? -dh / 2 : dx;
+  var drawY = rotate === 90 ? -dw / 2 : dy;
+  var drawW = rotate === 90 ? dh : dw;
+  var drawH = rotate === 90 ? dw : dh;
+
   return {
     ready: true,
     source: v,
     vw: vw,
     vh: vh,
-    scale: scale,
-    visW: visW,
-    visH: visH,
-    sx: (vw - visW) / 2,
-    sy: (vh - visH) / 2,
+    ew: ew,
+    eh: eh,
+    mode: S.mode,
+    rotate: rotate,
+    rotateWhy: rotateWhy,
+    cx: cx,
+    cy: cy,
+    dx: dx,
+    dy: dy,
+    dw: dw,
+    dh: dh,
+    drawX: drawX,
+    drawY: drawY,
+    drawW: drawW,
+    drawH: drawH,
+    // 旋转后的屏幕包络（画边框用）
+    frameX: rotate === 90 ? cx - dw / 2 : dx,
+    frameY: rotate === 90 ? cy - dh / 2 : dy,
+    frameW: dw,
+    frameH: dh,
+    frameAspect: ew / eh,
+    dstAspect: dw / dh,
     mirror: S.mirror,
+    mirrorAxis: r.x + r.w,
     space: S.lastSpace ? S.lastSpace.space : 'pixel',
-    maxAbs: S.lastSpace ? S.lastSpace.maxAbs : 0
+    maxAbs: S.lastSpace ? S.lastSpace.maxAbs : 0,
+    bboxSpace: S.lastBboxSpace || 'none'
   };
+}
+
+/**
+ * 包围盒坐标系判断：绝对值都 ≤1.5 视为归一化，否则视为像素。
+ * 包围盒与关键点可能不同源，必须分开判断后再画。
+ * @param {Object|null} bbox
+ * @returns {'pixel'|'normalized'|'none'}
+ */
+function bboxSpaceOf(bbox) {
+  if (!bbox) return 'none';
+  var m = Math.max(
+    Math.abs(bbox.x || 0),
+    Math.abs(bbox.y || 0),
+    Math.abs(bbox.width || 0),
+    Math.abs(bbox.height || 0)
+  );
+  return m <= 1.5 ? 'normalized' : 'pixel';
 }
 
 /**
@@ -513,6 +642,8 @@ function report() {
   }
   out.push('[perf] fps=' + S.fps + ' detectInterval=' + Math.round(S.detectIntervalEma) + 'ms detectCost=' + det.costEma().toFixed(1) + 'ms cadence=' + (S.detectEveryFrame ? 'everyFrame' : 'every4Frames'));
   out.push('[space] ' + (S.lastSpace ? S.lastSpace.space + ' maxAbs=' + S.lastSpace.maxAbs.toFixed(1) : 'unknown'));
+  out.push('[view] ' + (S.lastStrategy || 'n/a') + ' | ' + (S.lastGeo || 'n/a'));
+  out.push('[bbox] space=' + (S.lastBboxSpace || 'none'));
   out.push('[stats]');
   var sl = stats.lines();
   for (i = 0; i < sl.length; i++) out.push('  ' + sl[i]);

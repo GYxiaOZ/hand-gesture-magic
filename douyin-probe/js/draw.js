@@ -115,7 +115,7 @@ function layout(W, H) {
  */
 function draw(ctx, W, H, V) {
   var L = layout(W, H);
-  var btnH = Math.round(L.lineH * 2.1);
+  var btnH = Math.max(26, Math.round(L.lineH * 1.9));
   var btnGap = Math.round(L.pad * 0.8);
   var btnCols = 3;
   var btnRows = Math.max(1, Math.ceil(V.buttons.length / btnCols));
@@ -200,50 +200,64 @@ function drawVideo(ctx, L, V) {
     return;
   }
 
+  // 只用 5 参数 drawImage：源=整帧，目标矩形由 app.js 按真实宽高比算好，
+  // 因此不存在"9 参数不支持就退回拉伸"的失真路径。
+  ctx.save();
+  if (info.mirror) {
+    ctx.translate(info.mirrorAxis, 0);
+    ctx.scale(-1, 1);
+  }
   try {
-    ctx.drawImage(info.source, info.sx, info.sy, info.visW, info.visH, r.x, r.y, r.w, r.h);
-  } catch (e) {
-    // 9 参数形式不被支持时退回 5 参数（会溢出到面板下方，但面板随后绘制会盖住）
-    try {
-      ctx.drawImage(info.source, r.x, r.y, r.w, r.h);
-    } catch (e2) {
-      font(ctx, L.base, false);
-      ctx.fillStyle = COLORS.err;
-      ctx.fillText('drawImage 失败: ' + (e && e.message ? e.message : e), r.x + 8, r.y + 8);
-      return;
+    if (info.rotate === 90) {
+      ctx.translate(info.cx, info.cy);
+      ctx.rotate(Math.PI / 2);
     }
+    ctx.drawImage(info.source, info.drawX, info.drawY, info.drawW, info.drawH);
+  } catch (e) {
+    ctx.restore();
+    font(ctx, L.base, false);
+    ctx.fillStyle = COLORS.err;
+    ctx.fillText('drawImage 失败: ' + (e && e.message ? e.message : e), r.x + 8, r.y + 8);
+    return;
   }
+  // 画面真实包络（cover 会溢出，用框标出边界，便于判断画面被裁掉多少）
+  ctx.strokeStyle = 'rgba(95,208,255,0.5)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(info.frameX, info.frameY, info.frameW, info.frameH);
+  ctx.restore();
 
-  // 骨架
+  // 骨架与画面共用 info 里的同一套变换（draw.js 内唯一的坐标映射实现）
   for (var h = 0; h < V.hands.length; h++) {
-    drawHand(ctx, L, r, info, V.hands[h]);
+    drawHand(ctx, L, info, V.hands[h]);
   }
 
-  // 左上角：视频原始尺寸 + 坐标系判定
+  // 左上角标签
   font(ctx, L.base, false);
-  ctx.fillStyle = 'rgba(0,0,0,0.55)';
-  var tagW = Math.min(r.w - 12, 300);
+  ctx.fillStyle = 'rgba(0,0,0,0.6)';
+  var tagW = Math.min(r.w - 12, 380);
   roundRect(ctx, r.x + 6, r.y + 6, tagW, L.lineH + 8, 4);
   ctx.fill();
   ctx.fillStyle = COLORS.accent;
   ctx.fillText(
-    'video ' + info.vw + '×' + info.vh + ' · ' + info.space + ' · maxAbs=' + info.maxAbs.toFixed(1),
+    'video ' + info.vw + '×' + info.vh + ' · ' + info.mode + ' · rot' + info.rotate +
+    ' · ' + info.space + ' · maxAbs=' + info.maxAbs.toFixed(1),
     r.x + 12,
     r.y + 10
   );
 }
 
 /**
- * 画单手关键点 + 下标 + 包围盒。
+ * 画单手关键点 + 下标 + 包围盒。坐标一律经 mapPoint()，与画面同源。
  */
-function drawHand(ctx, L, r, info, hand) {
+function drawHand(ctx, L, info, hand) {
   var pts = hand.points;
   var i;
 
-  // 包围盒
+  // 包围盒：按自己的坐标系判断结果换算，不和关键点混用
   if (hand.bbox) {
-    var b = mapPoint(info, r, hand.bbox.x, hand.bbox.y);
-    var b2 = mapPoint(info, r, hand.bbox.x + hand.bbox.width, hand.bbox.y + hand.bbox.height);
+    var bs = info.bboxSpace || 'pixel';
+    var b = mapPoint(info, hand.bbox.x, hand.bbox.y, bs);
+    var b2 = mapPoint(info, hand.bbox.x + hand.bbox.width, hand.bbox.y + hand.bbox.height, bs);
     ctx.strokeStyle = COLORS.bbox;
     ctx.lineWidth = 1.5;
     ctx.strokeRect(Math.min(b.x, b2.x), Math.min(b.y, b2.y), Math.abs(b2.x - b.x), Math.abs(b2.y - b.y));
@@ -255,8 +269,8 @@ function drawHand(ctx, L, r, info, hand) {
     ctx.lineWidth = 2;
     ctx.beginPath();
     for (i = 0; i < SEGMENTS21.length; i++) {
-      var a = mapPoint(info, r, pts[SEGMENTS21[i][0]].x, pts[SEGMENTS21[i][0]].y);
-      var c = mapPoint(info, r, pts[SEGMENTS21[i][1]].x, pts[SEGMENTS21[i][1]].y);
+      var a = mapPoint(info, pts[SEGMENTS21[i][0]].x, pts[SEGMENTS21[i][0]].y);
+      var c = mapPoint(info, pts[SEGMENTS21[i][1]].x, pts[SEGMENTS21[i][1]].y);
       ctx.moveTo(a.x, a.y);
       ctx.lineTo(c.x, c.y);
     }
@@ -266,7 +280,7 @@ function drawHand(ctx, L, r, info, hand) {
   // 点 + 下标
   font(ctx, Math.max(9, L.base * 0.78), false);
   for (i = 0; i < pts.length; i++) {
-    var p = mapPoint(info, r, pts[i].x, pts[i].y);
+    var p = mapPoint(info, pts[i].x, pts[i].y);
     ctx.fillStyle = COLORS.joint;
     ctx.beginPath();
     ctx.arc(p.x, p.y, 2.5, 0, Math.PI * 2);
@@ -279,16 +293,41 @@ function drawHand(ctx, L, r, info, hand) {
 }
 
 /**
- * 视频坐标 → 屏幕坐标。
- * info.space === 'normalized' 时先乘回视频像素，保证两种返回都能画对。
+ * 视频坐标 → 画布坐标。画面绘制与关键点叠加共用这一份映射。
+ *
+ * 关键在于顺序：drawImage 是把「源」画进一个局部矩形，之后才由 ctx.rotate 整体旋转。
+ * 所以先做和 drawImage 完全相同的线性映射（源 → 局部矩形），再套同一个旋转矩阵：
+ *   ctx.rotate(π/2) 的矩阵等价于 (u,v) → (-v, u)（u 是局部 x，v 是局部 y）
+ * 这样画面怎么转，点就怎么转，不存在两套坐标。
+ *
+ * @param {Object} info buildVideoInfo() 的返回值
+ * @param {number} px
+ * @param {number} py
+ * @param {'pixel'|'normalized'} [space] 覆盖坐标系判断（包围盒用）
+ * @returns {{x: number, y: number}}
  */
-function mapPoint(info, r, px, py) {
-  var vx = info.space === 'normalized' ? px * info.vw : px;
-  var vy = info.space === 'normalized' ? py * info.vh : py;
-  var outX = r.x + (vx - info.sx) * info.scale;
-  var outY = r.y + (vy - info.sy) * info.scale;
-  if (info.mirror) outX = r.x + r.w - (outX - r.x);
-  return { x: outX, y: outY };
+function mapPoint(info, px, py, space) {
+  var sp = space || info.space;
+  var vx = sp === 'normalized' ? px * info.vw : px;
+  var vy = sp === 'normalized' ? py * info.vh : py;
+
+  // 第一步：与 drawImage 完全一致的源 → 局部矩形映射
+  var u = info.drawX + (vx / info.vw) * info.drawW;
+  var v = info.drawY + (vy / info.vh) * info.drawH;
+
+  // 第二步：与 ctx.rotate(Math.PI/2) 一致的旋转（仅在旋转模式下）
+  var x;
+  var y;
+  if (info.rotate === 90) {
+    x = info.cx - v;
+    y = info.cy + u;
+  } else {
+    x = u;
+    y = v;
+  }
+
+  if (info.mirror) x = info.mirrorAxis - x;
+  return { x: x, y: y };
 }
 
 function drawLog(ctx, L, x, y, w, h, V) {
@@ -349,6 +388,7 @@ function drawButton(ctx, L, rect, btn) {
 module.exports = {
   draw: draw,
   layout: layout,
+  mapPoint: mapPoint,
   COLORS: COLORS,
   SEGMENTS21: SEGMENTS21
 };
