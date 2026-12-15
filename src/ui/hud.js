@@ -54,17 +54,22 @@ export function createHud() {
   };
 
   /**
-   * 依据手势与冷却组装底部状态文案。
-   * 双手状态优先于单手（与判定顺序一致）。
+   * 依据手势、引导信号与冷却组装底部状态文案。
+   * 双手状态优先于单手（与判定顺序一致）；无手/距离/质量这类环境问题优先于手势提示，
+   * 这样玩家看得到"现在该做什么"，而不是永远停在"识别中…"。
    * @param {import('../input/gesture.js').GestureState} gs
    * @param {import('../game/state.js').GameState} G
    * @param {string} mode 输入模式
    * @param {number} now
+   * @param {string} [note] 输入降级说明（摄像头失败原因等）
    * @returns {{text:string, progress:number}}
    */
-  function statusOf(gs, G, mode, now) {
+  function statusOf(gs, G, mode, now, note) {
     if (mode === 'keyboard') {
-      return { text: '键盘模式 · 1 / 2 / 3 施法，Q 星陨', progress: 0 };
+      return {
+        text: note ? `${note} · 键盘 1/2/3/Q 可用` : '键盘模式 · 1 / 2 / 3 施法，Q 星陨',
+        progress: 0
+      };
     }
 
     // 双手：蓄力 / 冻结（合十确认与悬停）
@@ -77,8 +82,27 @@ export function createHud() {
       return { text: `✷ 星陨 · ${hint}`, progress: gs.two.progress };
     }
 
+    // 环境信号：无手 / 太远太近 / 质量偏低（阈值在 CONFIG.gesture.coach）
+    const sig = gs.signal || { hint: 'ok' };
     const handAlive = now - gs.lastSeenAt < CONFIG.gesture.trailHoldMs;
-    if (!handAlive) return { text: '把手放进画面', progress: 0 };
+    if (sig.hint === 'no-hand-long') {
+      return { text: '没看到手 · 可按 1 / 2 / 3 键盘施法，Q 星陨', progress: 0 };
+    }
+    if (!handAlive || sig.hint === 'no-hand') {
+      return { text: '把手放进画面 · 掌心朝摄像头，距离一臂左右', progress: 0 };
+    }
+    if (sig.hint === 'too-far') {
+      return { text: '手太远了 · 靠近镜头，让手掌约占画面 1/3', progress: 0 };
+    }
+    if (sig.hint === 'too-near') {
+      return { text: '手太近了 · 后退一点，让整只手都进画面', progress: 0 };
+    }
+    if (sig.hint === 'low-quality' && gs.name === 'none') {
+      return {
+        text: sig.degraded ? '识别质量偏低 · 已放宽判定，调亮光线会更稳' : '识别质量偏低 · 调亮光线 / 掌心朝向摄像头',
+        progress: 0
+      };
+    }
 
     // 双手都在但距离不够：给出"靠近"提示（真机最常见卡点）
     if (gs.handCount === 2 && gs.two.bothPalm && gs.two.distRatio > CONFIG.twoHand.freezeDist && gs.two.distRatio <= 4.5) {
@@ -91,7 +115,10 @@ export function createHud() {
 
     const meta = SPELL_META[gs.name];
     const cd = G.cooldowns[gs.name];
-    const tail = gs.handCount === 1 && G.cooldowns.starfall <= 0 ? '｜双手合十放星陨' : '';
+    const tails = [];
+    if (gs.handCount === 1 && G.cooldowns.starfall <= 0) tails.push('双手合十放星陨');
+    if (gs.signal && gs.signal.degraded) tails.push('质量偏低·已放宽');
+    const tail = tails.length ? `｜${tails.join('｜')}` : '';
     if (cd > 0) return { text: `${meta.glyph} ${meta.name} · 冷却 ${cd.toFixed(1)}s${tail}`, progress: 1 };
     if (gs.heldMs < CONFIG.gesture.holdMs) {
       return { text: `${meta.glyph} ${meta.name} · 保持一下…${tail}`, progress: gs.progress };
@@ -141,6 +168,7 @@ export function createHud() {
      * @param {number} info.renderMs
      * @param {number} info.detectMs
      * @param {import('../input/gesture.js').GestureStats} info.stats
+     * @param {string} [info.note] 输入降级说明（权限失败原因等）
      */
     update(G, gs, now, info) {
       // 血量
@@ -212,7 +240,7 @@ export function createHud() {
       }
 
       // 底部状态
-      const st = statusOf(gs, G, info.mode, now);
+      const st = statusOf(gs, G, info.mode, now, info.note);
       if (st.text !== cache.status) {
         cache.status = st.text;
         statusTxt.textContent = st.text;
@@ -224,22 +252,28 @@ export function createHud() {
         statusBar.style.display = 'none';
       }
 
-      // 调试面板（含手势误判统计）
+      // 调试面板（含手势误判统计与引导/降级读数）
       if (CONFIG.debug && now - cache.dbgAt > 120) {
         cache.dbgAt = now;
         const s = info.stats;
+        const sig = gs.signal || { hint: 'ok' };
         const total = Math.max(1, s.frames);
+        const valid = Math.max(1, s.validFrames);
         const nonePct = ((s.raw.none / total) * 100).toFixed(0);
+        const pctOf = (n) => `${((n / valid) * 100).toFixed(0)}%`;
         const swordTotal = s.raw.sword + s.raw.palm;
         const flipRate = swordTotal > 0 ? ((s.flips / swordTotal) * 100).toFixed(0) : '0';
+        const b = s.distBuckets || [0, 0, 0, 0];
         const dbg = [
-          `fps ${info.fps.toFixed(0)}  render ${info.renderMs.toFixed(1)}ms  detect ${info.detectMs.toFixed(1)}ms  ${info.intervalMs ?? '-'}ms/帧`,
+          `fps ${info.fps.toFixed(0)}  render ${info.renderMs.toFixed(1)}ms  detect ${info.detectMs.toFixed(1)}ms  ${info.intervalMs ?? '-'}ms/帧  模式 ${info.mode}  剑指 ${CONFIG.gesture.swordMode}  提示 ${sig.hint}`,
           `手数 ${gs.handCount}  主手 ${gs.primaryIndex}  手势 ${gs.name} (raw ${gs.rawName})  held ${gs.heldMs.toFixed(0)}ms  prog ${gs.progress.toFixed(2)}`,
-          `quality ${gs.quality.toFixed(2)}  palmW ${gs.palmW.toFixed(3)}  敌人 ${G.enemies.length}`,
-          `双手 ${gs.two.state}  掌距 ${gs.two.distRatio.toFixed(2)}×S (1.8/2.2/2.4)  掌对齐 ${gs.two.aligned ? 'Y' : 'N'}  冻结 ${gs.two.frozen ? 'Y' : 'N'}`,
+          `quality ${gs.quality.toFixed(2)}/${sig.qualityGate.toFixed(2)}  EMA ${sig.qualityEma.toFixed(2)}  palmW ${gs.palmW.toFixed(3)} (${CONFIG.gesture.minPalmSize}~${CONFIG.gesture.maxPalmSize})  降级 ${sig.degraded ? 'Y' : 'N'}  敌人 ${G.enemies.length}`,
+          `信号 无手 ${sig.noHandMs.toFixed(0)}ms  低质量 ${sig.lowQualityMs.toFixed(0)}ms  低质量帧 ${s.lowQualityFrames}/${s.frames}`,
+          `双手 ${gs.two.state}  掌距 ${gs.two.distRatio.toFixed(2)}×S (1.8/2.2/2.4)  掌对齐 ${gs.two.aligned ? 'Y' : 'N'}  冻结 ${gs.two.frozen ? 'Y' : 'N'}  分布 ${b[0]}/${b[1]}/${b[2]}/${b[3]}`,
           `冷却 剑${G.cooldowns.sword.toFixed(2)} 拳${G.cooldowns.fist.toFixed(2)} 掌${G.cooldowns.palm.toFixed(2)} 陨${G.cooldowns.starfall.toFixed(2)} 后摇${(G.recoveryLeft ?? 0).toFixed(2)}`,
-          `统计 帧 ${s.frames}  none ${nonePct}%  歧义 ${s.ambiguous}  丢帧 ${s.droppedSize}  双手帧 ${s.twoFrames}`,
-          `触发 剑${s.fired.sword} 拳${s.fired.fist} 掌${s.fired.palm} 陨${s.fired.starfall}  闸门拦 ${s.holdBlocked}`,
+          `统计 帧 ${s.frames}  有效 ${s.validFrames}  none ${nonePct}%  歧义 ${s.ambiguous}  丢帧 ${s.droppedSize}(远${s.droppedFar}/近${s.droppedNear})  双手帧 ${s.twoFrames}`,
+          `剑指形态 严格 ${pctOf(s.shapes.exact)}  宽松 ${pctOf(s.shapes.loose)}  V字 ${pctOf(s.shapes.v)}  其它 ${pctOf(s.shapes.other)}  （?sword=middle/v 可多吃宽松/V）`,
+          `触发 剑${s.fired.sword} 拳${s.fired.fist} 掌${s.fired.palm} 陨${s.fired.starfall}  闸门拦 ${s.holdBlocked}  质量拦 ${s.qualityBlocked}`,
           `双手 确认 ${s.twoConfirm}  蓄力 ${s.twoCharge}  释放 ${s.twoRelease}  中断 ${s.twoCancel.lost}/${s.twoCancel.separated}/${s.twoCancel.pose} (丢手/分开/换姿)  暂停 ${s.twoPauseMs.toFixed(0)}ms`,
           `冻结帧 ${s.freezeFrames}  剑指↔张掌翻转 ${s.flips} (${flipRate}%)`
         ].join('\n');

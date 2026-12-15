@@ -60,13 +60,20 @@ function stateOf(r, hi, lo) {
 /**
  * 单手关键点分类。
  * 规则见设计稿 2.2：不确定态按「宽松侧」计入条件；同时命中多个手势视为歧义 → none。
+ *
+ * 剑指按 CONFIG.gesture.swordMode 取三档之一（伸指条件之外的逻辑完全一致）：
+ *   strict → 食指伸 + 中指/无名指/小指屈
+ *   middle → 食指伸 + 中指屈（无名指/小指不参与）
+ *   v      → 食指+中指伸 + 无名指/小指屈
+ *
  * @param {Array<{x:number,y:number}>} L 21 个归一化关键点
- * @param {{extendHi?:number,extendLo?:number}} [opt] 阈值覆盖（默认取 CONFIG）
- * @returns {{name:'sword'|'fist'|'palm'|'none', ratios:number[], states:string[], palmW:number, ambiguous:boolean, dropped:boolean}}
+ * @param {{extendHi?:number,extendLo?:number,swordMode?:'strict'|'middle'|'v'}} [opt] 阈值/方案覆盖（默认取 CONFIG）
+ * @returns {{name:'sword'|'fist'|'palm'|'none', ratios:number[], states:string[], palmW:number, ambiguous:boolean, dropped:boolean, shape:'exact'|'loose'|'v'|'other'}}
  */
 export function classifyLandmarks(L, opt = {}) {
   const hi = opt.extendHi ?? CONFIG.gesture.extendHi;
   const lo = opt.extendLo ?? CONFIG.gesture.extendLo;
+  const swordMode = opt.swordMode ?? CONFIG.gesture.swordMode;
   const pw = palmWidth(L);
 
   // 手太远 / 太近：关键点不可信，整帧作废
@@ -78,15 +85,23 @@ export function classifyLandmarks(L, opt = {}) {
   const isExt = (i) => states[i] !== 'cur';
   const isCur = (i) => states[i] !== 'ext';
 
+  // 三种剑指形态（与当前方案无关，始终统计，供 debug 判断要不要切方案）
+  const exact = isExt(0) && isCur(1) && isCur(2) && isCur(3);
+  const indexMiddleCur = isExt(0) && isCur(1);
+  const vShape = isExt(0) && isExt(1) && isCur(2) && isCur(3);
+  const shape = exact ? 'exact' : indexMiddleCur ? 'loose' : vShape ? 'v' : 'other';
+
+  const swordOk = swordMode === 'v' ? vShape : swordMode === 'middle' ? indexMiddleCur : exact;
+
   const matches = [];
-  if (isExt(0) && isCur(1) && isCur(2) && isCur(3)) matches.push('sword');
+  if (swordOk) matches.push('sword');
   if (isCur(0) && isCur(1) && isCur(2) && isCur(3)) matches.push('fist');
   const extCount = [0, 1, 2, 3].filter(isExt).length;
   if (isExt(0) && isExt(1) && extCount >= 3) matches.push('palm');
 
   const ambiguous = matches.length > 1;
   const name = dropped || ambiguous || matches.length === 0 ? 'none' : matches[0];
-  return { name, ratios, states, palmW: pw, ambiguous, dropped };
+  return { name, ratios, states, palmW: pw, ambiguous, dropped, shape };
 }
 
 /**
@@ -133,6 +148,17 @@ function iso(p, aspect) {
  */
 
 /**
+ * @typedef {Object} SignalState
+ * @property {number} noHandMs 连续无手时长（毫秒）
+ * @property {number} lowQualityMs 质量低于 minQuality 的累计时长（毫秒）
+ * @property {number} qualityEma 主手质量 EMA（0..1）
+ * @property {number} qualityGate 当前生效的施法质量门槛（降级后取 coach.fallbackMin）
+ * @property {boolean} degraded 是否处于「质量长期偏低 → 放宽门槛」降级态
+ * @property {number} recoverMs 质量恢复计时（用于退出降级）
+ * @property {'ok'|'no-hand'|'no-hand-long'|'too-far'|'too-near'|'low-quality'} hint 引导提示分级
+ */
+
+/**
  * @typedef {Object} GestureState
  * @property {'none'|'sword'|'fist'|'palm'} name 主手手势（冻结时为 none）
  * @property {number} heldMs 当前手势连续保持时长（毫秒）
@@ -148,20 +174,28 @@ function iso(p, aspect) {
  * @property {(HandSlot|null)[]} hands 两只手槽（0=画面左，1=画面右）
  * @property {number} handCount 本帧手数
  * @property {TwoHandState} two 双手状态
+ * @property {SignalState} signal 引导/降级信号（HUD 文案与质量门槛都读它）
  * @property {number} primaryIndex 主手槽位（-1 表示没有手）
  */
 
 /**
  * @typedef {Object} GestureStats
- * @property {number} frames 已分类帧数
+ * @property {number} frames 已分类帧数（按手计）
+ * @property {number} validFrames 掌宽在 [minPalmSize,maxPalmSize] 内的帧数（形态占比的分母）
+ * @property {{exact:number,loose:number,v:number,other:number}} shapes 剑指形态计数（与当前方案无关）
  * @property {Record<string,number>} raw 原始分类分布
  * @property {Record<string,number>} fired 各手势触发的施法次数
  * @property {number} ambiguous 同时命中多个手势的帧数（误判风险指标）
  * @property {number} droppedSize 因掌宽超范围被丢弃的帧数
+ * @property {number} droppedFar 其中「手太远」（palmW < minPalmSize）
+ * @property {number} droppedNear 其中「手太近」（palmW > maxPalmSize）
+ * @property {number} lowQualityFrames 质量低于 minQuality 的帧数
+ * @property {number} qualityBlocked 达到保持时长但质量不足而未施法的次数
  * @property {number} holdBlocked 达到保持时长但被防重触发闸门拦下的次数
  * @property {number} flips 剑指↔张掌 相邻帧翻转次数（决定剑指方案的关键指标）
  * @property {number} noHandFrames 未检测到手的帧数
  * @property {number} twoFrames 两手掌都在场的帧数
+ * @property {number[]} distBuckets 双手掌距分布：≤enter / enter~freeze / freeze~exit / >exit
  * @property {number} freezeFrames 单手被冻结的帧数
  * @property {number} twoConfirm 进入合十确认的次数
  * @property {number} twoCharge 进入蓄力的次数
@@ -203,6 +237,15 @@ export function createGesture({ mapPoint, getDetectInterval }) {
     hands: handSlots,
     handCount: 0,
     primaryIndex: -1,
+    signal: {
+      noHandMs: 0,
+      lowQualityMs: 0,
+      qualityEma: 0,
+      qualityGate: cfg.minQuality,
+      degraded: false,
+      recoverMs: 0,
+      hint: 'ok'
+    },
     two: {
       state: 'idle',
       frozen: false,
@@ -225,14 +268,21 @@ export function createGesture({ mapPoint, getDetectInterval }) {
   /** @type {GestureStats} */
   const stats = {
     frames: 0,
+    validFrames: 0,
+    shapes: { exact: 0, loose: 0, v: 0, other: 0 },
     raw: { none: 0, sword: 0, fist: 0, palm: 0 },
     fired: { sword: 0, fist: 0, palm: 0, starfall: 0 },
     ambiguous: 0,
     droppedSize: 0,
+    droppedFar: 0,
+    droppedNear: 0,
+    lowQualityFrames: 0,
+    qualityBlocked: 0,
     holdBlocked: 0,
     flips: 0,
     noHandFrames: 0,
     twoFrames: 0,
+    distBuckets: [0, 0, 0, 0],
     freezeFrames: 0,
     twoConfirm: 0,
     twoCharge: 0,
@@ -247,6 +297,7 @@ export function createGesture({ mapPoint, getDetectInterval }) {
   let missMs = 0;
   let armed = false;          // 施法后置位，手势变化才复位（防「按住狂放」）
   let blockedCounted = false;
+  let qualityBlockedCounted = false;
   let quality = 0;
   let palmW = 0;
   let freezeElapsed = 0;      // 冻结已持续时长（超过 confirmMs 未确认则解除）
@@ -280,6 +331,58 @@ export function createGesture({ mapPoint, getDetectInterval }) {
     }
     if (best >= 0) return [{ slot: best, hand }];
     return [{ slot: p.x < CONFIG.view.w / 2 ? 0 : 1, hand }];
+  }
+
+  /**
+   * 汇总「看不到手 / 手太远太近 / 质量长期偏低」三类真机问题，产出可渲染的信号。
+   * 只影响提示与施法质量门槛，不改变手势判定顺序、投票与保持机制。
+   * @param {number} dt 帧间隔（秒）
+   * @param {HandSlot|null} hand 主手槽
+   */
+  function updateSignal(dt, hand) {
+    const sig = state.signal;
+    const k = cfg.coach;
+    const hasHand = state.handCount > 0;
+
+    sig.noHandMs = hasHand ? 0 : missMs;
+
+    if (hasHand && hand) {
+      const q = clamp(hand.quality || 0, 0, 1);
+      if (q > 0) {
+        sig.qualityEma = sig.qualityEma > 0 ? sig.qualityEma + (q - sig.qualityEma) * 0.2 : q;
+        if (q < cfg.minQuality) {
+          // 低质量累加；回到门槛以上时按 2 倍速回退，避免抖动时长期停在降级态
+          sig.lowQualityMs += dt * 1000;
+          sig.recoverMs = 0;
+        } else {
+          sig.lowQualityMs = Math.max(0, sig.lowQualityMs - dt * 2000);
+          sig.recoverMs += dt * 1000;
+        }
+      }
+    } else {
+      sig.qualityEma = 0;
+      sig.lowQualityMs = 0;
+      sig.recoverMs = 0;
+    }
+
+    // 降级：连续低质量 ≥ fallbackMs → 放宽施法质量门槛；恢复 ≥ recoverMs → 自动回到 minQuality
+    if (!sig.degraded && sig.lowQualityMs >= k.fallbackMs) sig.degraded = true;
+    if (sig.degraded && sig.recoverMs >= k.recoverMs) sig.degraded = false;
+    sig.qualityGate = sig.degraded ? k.fallbackMin : cfg.minQuality;
+
+    // 提示分级（优先级：无手 > 距离 > 质量）
+    if (!hasHand) {
+      sig.hint = sig.noHandMs >= k.keyboardMs ? 'no-hand-long'
+        : sig.noHandMs >= k.noHandMs ? 'no-hand' : 'ok';
+    } else if (hand && hand.palmW > 0 && hand.palmW < cfg.minPalmSize) {
+      sig.hint = 'too-far';
+    } else if (hand && hand.palmW > cfg.maxPalmSize) {
+      sig.hint = 'too-near';
+    } else if (sig.lowQualityMs >= k.lowQualityMs) {
+      sig.hint = 'low-quality';
+    } else {
+      sig.hint = 'ok';
+    }
   }
 
   /**
@@ -333,7 +436,15 @@ export function createGesture({ mapPoint, getDetectInterval }) {
           lostMs: 0
         };
 
-        if (c.dropped) stats.droppedSize++;
+        if (c.dropped) {
+          stats.droppedSize++;
+          if (c.palmW < cfg.minPalmSize) stats.droppedFar++;
+          else stats.droppedNear++;
+        } else {
+          stats.validFrames++;
+          stats.shapes[c.shape]++;
+          if (score < cfg.minQuality) stats.lowQualityFrames++;
+        }
         if (c.ambiguous) stats.ambiguous++;
         stats.frames++;
         stats.raw[c.dropped ? 'none' : c.name]++;
@@ -396,6 +507,13 @@ export function createGesture({ mapPoint, getDetectInterval }) {
     two.bothPalm = twoVisible && bothPalm;
     two.aligned = twoVisible && aligned;
     if (twoVisible && bothPalm) stats.twoFrames++;
+    // 掌距分布：调 1.8 / 2.2 / 2.4 三道门槛时看这四桶，而不是只看瞬时值
+    if (twoVisible && bothPalm && aligned && distRatio >= 0) {
+      const b = distRatio <= twoCfg.enterDist ? 0
+        : distRatio <= twoCfg.freezeDist ? 1
+          : distRatio <= twoCfg.exitDist ? 2 : 3;
+      stats.distBuckets[b]++;
+    }
 
     const candidate = twoVisible && bothPalm && aligned && distRatio >= 0 && distRatio <= twoCfg.freezeDist;
 
@@ -501,10 +619,16 @@ export function createGesture({ mapPoint, getDetectInterval }) {
       }
     }
     state.primaryIndex = primaryIndex;
+
+    // ---- 引导信号：在冻结 / 彻底丢手的早退之前算，保证 HUD 任何时都有读数 ----
+    updateSignal(dt, primaryIndex >= 0 ? handSlots[primaryIndex] : null);
+
     if (primaryIndex !== lastPrimary) {
       lastPrimary = primaryIndex;
       votes = [];
       armed = false;
+      blockedCounted = false;
+      qualityBlockedCounted = false;
       state.heldMs = 0;
     }
 
@@ -561,6 +685,7 @@ export function createGesture({ mapPoint, getDetectInterval }) {
       state.heldMs = 0;
       armed = false;
       blockedCounted = false;
+      qualityBlockedCounted = false;
     } else if (primary && !lost) {
       state.heldMs += dt * 1000;
     }
@@ -571,8 +696,14 @@ export function createGesture({ mapPoint, getDetectInterval }) {
 
     // 边沿触发：跨过 holdMs 的那一帧产生一次 fired
     const nearReady = !!primary && !lost && name !== 'none' && state.heldMs >= cfg.holdMs;
-    if (nearReady && !armed && state.quality >= cfg.minQuality) {
-      if (now - state.lastCastAt >= cfg.retriggerGuardMs) {
+    if (nearReady && !armed) {
+      if (state.quality < state.signal.qualityGate) {
+        // 质量不足：不施法，单独计数（区分「环境差」与「防重触发闸门」两类拦截）
+        if (!qualityBlockedCounted) {
+          qualityBlockedCounted = true;
+          stats.qualityBlocked++;
+        }
+      } else if (now - state.lastCastAt >= cfg.retriggerGuardMs) {
         state.fired = true;
         armed = true;
         state.lastCastAt = now;
@@ -617,6 +748,7 @@ export function createGesture({ mapPoint, getDetectInterval }) {
     missMs = 0;
     armed = false;
     blockedCounted = false;
+    qualityBlockedCounted = false;
     quality = 0;
     palmW = 0;
     freezeElapsed = 0;
@@ -652,16 +784,35 @@ export function createGesture({ mapPoint, getDetectInterval }) {
       fired: false,
       cancelEvent: null
     });
+    Object.assign(state.signal, {
+      noHandMs: 0,
+      lowQualityMs: 0,
+      qualityEma: 0,
+      qualityGate: cfg.minQuality,
+      degraded: false,
+      recoverMs: 0,
+      hint: 'ok'
+    });
 
     stats.frames = 0;
+    stats.validFrames = 0;
+    for (const k of Object.keys(stats.shapes)) stats.shapes[k] = 0;
     for (const k of Object.keys(stats.raw)) stats.raw[k] = 0;
     for (const k of Object.keys(stats.fired)) stats.fired[k] = 0;
     stats.ambiguous = 0;
     stats.droppedSize = 0;
+    stats.droppedFar = 0;
+    stats.droppedNear = 0;
+    stats.lowQualityFrames = 0;
+    stats.qualityBlocked = 0;
     stats.holdBlocked = 0;
     stats.flips = 0;
     stats.noHandFrames = 0;
     stats.twoFrames = 0;
+    stats.distBuckets[0] = 0;
+    stats.distBuckets[1] = 0;
+    stats.distBuckets[2] = 0;
+    stats.distBuckets[3] = 0;
     stats.freezeFrames = 0;
     stats.twoConfirm = 0;
     stats.twoCharge = 0;
