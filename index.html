@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>手势魔法 · MVP</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    --ink: #e9f4ff;
+    --muted: #8fa3b8;
+    --violet: #c39bff;
+    --orange: #ff9a3d;
+    --ice: #7fe3ff;
+    --danger: #ff5470;
+    --panel: rgba(10, 14, 24, 0.72);
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%;
+    background: #05070c; color: var(--ink);
+    font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+    overflow: hidden;
+    -webkit-user-select: none; user-select: none;
+  }
+  #stage {
+    position: absolute; inset: 0; margin: auto;
+    width: 100vw; height: 100vh;
+    max-width: calc(100vh * 16 / 9);
+    max-height: calc(100vw * 9 / 16);
+    aspect-ratio: 16 / 9;
+    overflow: hidden;
+    background: #05070c;
+  }
+  #stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  #skeleton { pointer-events: none; }
+  #hud {
+    position: absolute; inset: 0; pointer-events: none;
+    font-size: clamp(12px, 2.05vmin, 22px);
+    opacity: 0; transition: opacity .25s;
+  }
+  #hud.on { opacity: 1; }
+
+  /* ---- 左上：血量 ---- */
+  .hp-wrap { position: absolute; left: 2.2%; top: 3.6%; width: 30%; }
+  .hp-label {
+    display: flex; justify-content: space-between; align-items: baseline;
+    font-size: .78em; letter-spacing: .22em; color: var(--muted); margin-bottom: .45em;
+  }
+  .hp-num { font-size: 1.5em; letter-spacing: .02em; color: var(--ink); font-variant-numeric: tabular-nums; }
+  .hp-bar {
+    position: relative; height: 1.15em; border-radius: 1em;
+    background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.16);
+    overflow: hidden;
+  }
+  .hp-fill {
+    position: absolute; inset: 0; width: 100%;
+    background: linear-gradient(90deg, #ff5f7a, #ff9ab0 60%, #ffd2dc);
+    transition: width .18s ease-out, filter .1s;
+    transform-origin: left center;
+  }
+  .hp-wrap.hurt .hp-fill { filter: brightness(2.2) saturate(1.4); }
+
+  /* ---- 右上：击杀 / 时长 ---- */
+  .stats { position: absolute; right: 2.2%; top: 4.4%; text-align: right; line-height: 1.7; }
+  .stats b { font-size: 1.5em; font-variant-numeric: tabular-nums; letter-spacing: .02em; }
+  .stats span { color: var(--muted); font-size: .82em; letter-spacing: .16em; }
+
+  /* ---- 左下：法术槽 ---- */
+  .slots { position: absolute; left: 2.2%; bottom: 3.4%; display: flex; gap: 1.1em; }
+  .slot {
+    position: relative; width: 5.6em; padding: .5em .45em .45em;
+    border-radius: .9em; text-align: center;
+    background: rgba(8,12,20,.55); border: 1px solid rgba(255,255,255,.1);
+    transition: border-color .16s, box-shadow .16s, transform .16s;
+  }
+  .slot .ring { position: absolute; inset: -.35em; width: calc(100% + .7em); height: calc(100% + .7em); transform: rotate(-90deg); }
+  .slot .ring circle { fill: none; stroke-width: 3; }
+  .slot .ring .bg { stroke: rgba(255,255,255,.09); }
+  .slot .ring .fg { stroke: var(--tone); stroke-linecap: round; transition: stroke-dashoffset .08s linear; }
+  .slot .glyph { font-size: 1.65em; line-height: 1.15; filter: drop-shadow(0 0 .35em rgba(0,0,0,.8)); }
+  .slot .nm { font-size: .74em; color: var(--muted); letter-spacing: .06em; white-space: nowrap; }
+  .slot kbd {
+    position: absolute; top: -.55em; right: -.35em;
+    font: 600 .66em/1.5 ui-monospace, monospace; color: #0a0e18;
+    background: var(--muted); border-radius: .35em; padding: 0 .4em;
+  }
+  .slot[data-spell="sword"] { --tone: var(--violet); }
+  .slot[data-spell="fist"] { --tone: var(--orange); }
+  .slot[data-spell="palm"] { --tone: var(--ice); }
+  .slot.ready { border-color: var(--tone); box-shadow: 0 0 1.1em -0.1em var(--tone); transform: translateY(-.12em); }
+  .slot.active { border-color: var(--tone); box-shadow: 0 0 1.6em 0 var(--tone); }
+  .slot.cooling .glyph { opacity: .45; }
+
+  /* ---- 底部中央：手势状态 ---- */
+  .status {
+    position: absolute; left: 50%; bottom: 3.6%; transform: translateX(-50%);
+    padding: .55em 1.5em; border-radius: 2em; white-space: nowrap;
+    background: var(--panel); border: 1px solid rgba(255,255,255,.12);
+    letter-spacing: .08em;
+  }
+  .status .bar { display: inline-block; width: 4.2em; height: .42em; border-radius: 1em; background: rgba(255,255,255,.16); vertical-align: middle; margin-left: .8em; overflow: hidden; }
+  .status .bar i { display: block; height: 100%; width: 0; background: var(--ice); transition: width .05s linear; }
+
+  /* ---- 提示气泡 ---- */
+  #toast {
+    position: absolute; left: 50%; top: 12%; transform: translate(-50%, -8px);
+    padding: .6em 1.2em; border-radius: .7em; background: rgba(20,10,14,.82);
+    border: 1px solid rgba(255,120,140,.45); font-size: .9em; letter-spacing: .06em;
+    opacity: 0; transition: opacity .3s, transform .3s; pointer-events: none;
+  }
+  #toast.on { opacity: 1; transform: translate(-50%, 0); }
+
+  /* ---- 调试面板 ---- */
+  #debug {
+    position: absolute; left: 1.4%; top: 17%;
+    width: max-content; max-width: 52%;
+    font: 500 max(11px, 1.25vmin)/1.55 ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: #9df0c8; background: rgba(0,0,0,.62);
+    border: 1px solid rgba(120,255,200,.22); border-radius: .5em;
+    padding: .6em .8em; white-space: pre-wrap; display: none;
+  }
+  #debug.on { display: block; }
+  #debug .k { color: #6f8f9f; }
+
+  /* ---- 屏幕：菜单 / 结算 / 引导 ---- */
+  .screen {
+    position: absolute; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 1.2em;
+    background: radial-gradient(circle at 50% 42%, rgba(28,20,52,.82), rgba(4,6,11,.95) 70%);
+    backdrop-filter: blur(3px);
+  }
+  .screen.hidden { display: none; }
+  .title { font-size: 3.4em; font-weight: 800; letter-spacing: .18em; text-align: center;
+    background: linear-gradient(100deg, var(--violet), var(--ice) 55%, var(--orange));
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+    filter: drop-shadow(0 0 28px rgba(140,120,255,.35)); }
+  .subtitle { color: var(--muted); letter-spacing: .3em; font-size: .95em; }
+  .btn {
+    pointer-events: auto; cursor: pointer;
+    padding: .78em 2.6em; border-radius: 2em; font-size: 1.05em; letter-spacing: .22em;
+    color: #0a0d16; font-weight: 700;
+    background: linear-gradient(100deg, var(--violet), var(--ice));
+    border: none; box-shadow: 0 0 32px -6px var(--violet);
+    transition: transform .15s, box-shadow .15s;
+  }
+  .btn:hover { transform: translateY(-2px); box-shadow: 0 0 44px -4px var(--violet); }
+  .btn.ghost {
+    background: transparent; color: var(--ink); border: 1px solid rgba(255,255,255,.25);
+    box-shadow: none; font-weight: 500; font-size: .86em; padding: .6em 1.8em;
+  }
+  .menu-hints { display: flex; gap: 1.6em; margin-top: .6em; color: var(--muted); font-size: .84em; flex-wrap: wrap; justify-content: center; }
+  .menu-hints code { color: var(--ice); font-family: ui-monospace, monospace; }
+  .loading { color: var(--muted); font-size: .86em; letter-spacing: .1em; min-height: 1.4em; }
+
+  .result-card {
+    background: rgba(10,14,24,.7); border: 1px solid rgba(255,255,255,.12);
+    border-radius: 1.2em; padding: 2em 3.2em; text-align: center;
+  }
+  .result-card h2 { margin: 0 0 1em; font-size: 1.1em; letter-spacing: .4em; color: var(--danger); font-weight: 600; }
+  .result-row { display: flex; gap: 3.2em; justify-content: center; margin-bottom: 1.6em; }
+  .result-row div { font-size: .8em; color: var(--muted); letter-spacing: .14em; }
+  .result-row b { display: block; font-size: 2.3em; color: var(--ink); letter-spacing: .02em; font-variant-numeric: tabular-nums; margin-top: .1em; }
+
+  /* ---- 引导卡 ---- */
+  #guide {
+    position: absolute; left: 50%; bottom: 14%; transform: translateX(-50%);
+    width: min(30em, 66%); pointer-events: auto;
+    background: rgba(8,12,22,.85); border: 1px solid rgba(140,200,255,.28);
+    border-radius: 1em; padding: 1.1em 1.4em; display: none;
+  }
+  #guide.on { display: block; }
+  #guide .num { color: var(--ice); font: 600 .76em ui-monospace, monospace; letter-spacing: .3em; }
+  #guide h3 { margin: .35em 0 .3em; font-size: 1.25em; letter-spacing: .06em; }
+  #guide p { margin: 0; color: var(--muted); font-size: .88em; line-height: 1.6; }
+  #guide .row { display: flex; align-items: center; justify-content: space-between; margin-top: .8em; }
+  #guide .dots { display: flex; gap: .4em; }
+  #guide .dots i { width: .45em; height: .45em; border-radius: 50%; background: rgba(255,255,255,.25); }
+  #guide .dots i.on { background: var(--ice); }
+
+  @media (max-width: 720px) {
+    .title { font-size: 2.2em; }
+    .slots { gap: .6em; }
+  }
+</style>
+</head>
+<body>
+  <div id="stage">
+    <canvas id="base"></canvas>
+    <canvas id="skeleton"></canvas>
+
+    <div id="hud">
+      <div class="hp-wrap" id="hpWrap">
+        <div class="hp-label"><span>生命</span><span class="hp-num" id="hpNum">100</span></div>
+        <div class="hp-bar"><div class="hp-fill" id="hpFill"></div></div>
+      </div>
+
+      <div class="stats">
+        <div><span>击杀</span> <b id="kills">0</b></div>
+        <div><span>存活</span> <b id="time">0.0</b><span>s</span></div>
+      </div>
+
+      <div class="slots" id="slots">
+        <div class="slot" data-spell="sword">
+          <svg class="ring" viewBox="0 0 64 64"><circle class="bg" cx="32" cy="32" r="28"/><circle class="fg" cx="32" cy="32" r="28"/></svg>
+          <div class="glyph">☝</div><div class="nm">奥术飞弹</div><kbd>1</kbd>
+        </div>
+        <div class="slot" data-spell="fist">
+          <svg class="ring" viewBox="0 0 64 64"><circle class="bg" cx="32" cy="32" r="28"/><circle class="fg" cx="32" cy="32" r="28"/></svg>
+          <div class="glyph">✊</div><div class="nm">烈焰冲击</div><kbd>2</kbd>
+        </div>
+        <div class="slot" data-spell="palm">
+          <svg class="ring" viewBox="0 0 64 64"><circle class="bg" cx="32" cy="32" r="28"/><circle class="fg" cx="32" cy="32" r="28"/></svg>
+          <div class="glyph">🖐</div><div class="nm">霜之新星</div><kbd>3</kbd>
+        </div>
+      </div>
+
+      <div class="status" id="status">把手放进画面</div>
+    </div>
+
+    <div id="debug"></div>
+    <div id="toast"></div>
+
+    <div id="guide">
+      <div class="num" id="guideNum">01 / 03</div>
+      <h3 id="guideTitle">把一只手放进画面</h3>
+      <p id="guideDesc">掌心朝向摄像头，距离一臂左右。画面里会出现你的手部骨架线。</p>
+      <div class="row">
+        <div class="dots" id="guideDots"><i class="on"></i><i></i><i></i></div>
+        <button class="btn ghost" id="guideSkip">跳过引导</button>
+      </div>
+    </div>
+
+    <div class="screen" id="menu">
+      <div class="title">手势魔法</div>
+      <div class="subtitle">HAND · SIGIL · ARENA</div>
+      <div class="loading" id="loading">点击开始后请求摄像头权限</div>
+      <button class="btn" id="startBtn">开始游戏</button>
+      <div class="menu-hints">
+        <span>☝ 食指 → 奥术飞弹</span>
+        <span>✊ 握拳 → 烈焰冲击</span>
+        <span>🖐 张掌 → 霜之新星</span>
+      </div>
+      <div class="menu-hints">
+        <span>保持手势 0.2 秒即施法</span>
+        <span>无摄像头时用 <code>1</code> <code>2</code> <code>3</code></span>
+      </div>
+    </div>
+
+    <div class="screen hidden" id="result">
+      <div class="result-card">
+        <h2>核 心 失 守</h2>
+        <div class="result-row">
+          <div>击杀数<b id="rKills">0</b></div>
+          <div>存活时长<b id="rTime">0.0s</b></div>
+        </div>
+        <button class="btn" id="againBtn">再来一局</button>
+        <div class="menu-hints" style="margin-top:1em"><span>点击按钮或按空格重开</span></div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
