@@ -1,8 +1,8 @@
 diff --git a/douyin-probe/README.md b/douyin-probe/README.md
-index bcef0cd..8158ba1 100644
+index bcef0cd..3b91b8b 100644
 --- a/douyin-probe/README.md
 +++ b/douyin-probe/README.md
-@@ -3,7 +3,16 @@
+@@ -3,7 +3,25 @@
  > 这个目录是**真机验证工程**，不是游戏本体，也不参与浏览器版构建。
  > 目的只有一个：用最小代码把「抖音小游戏的原生手势识别到底返回什么」测清楚，把结论回填到《抖音小游戏可行性评估.md》里那几条"未经文档确认"的项上。
  
@@ -17,10 +17,19 @@ index bcef0cd..8158ba1 100644
 +4. 方向按实际 `vw/vh` 判断：帧方向与面板方向不一致时自动 rot=90 并在面板注明原因；点「旋转」后改为手动。
 +5. 包围盒坐标系单独判断并显示（`框有(keyPoints/坐标系=pixel|normalized)`），不再与关键点共用假设。
 +6. 新增「缩放」按钮（cover/contain），contain 是判断"到底有没有变形"的最快手段。
++
++**v3 变更（针对真机反馈"检测间隔 70ms 但耗时 0.0ms"与"全程 actions=unknown"）**
++
++1. 检测诊断常驻面板：`调用次数 / 每秒调用数 / 有手帧`、`perf 与 date 双时钟耗时`、`自校准（空转 1e6 次实测两钟读数）`、`同引用次数（缓存判定）/ 结果变化帧 / Δmax` —— 用来把「没执行 / 计时不准 / 返回缓存」三种可能一刀切开。
++2. `actions` 原始值做成**大字横幅**（面板顶部），不再需要凑近读小字。
++3. **actions 每次变化追加一行历史**（带 `hh:mm:ss.mmm` 时间戳、点数、seq），面板显示最近 5 条，复制报告里给全量（最多 40 条）。
++4. 关键点下标字号加大 + 深色底衬；**下标 ≥21 的点用洋红标出**，便于确认多出来的第 22 点落在哪。
++5. 新增「抓快照」按钮：把当前手的**全部 22 点**按下标写成 `#0(x,y) …` 逐条落日志；首次出现非 `unknown` 手势时还会**自动抓一次**。
++6. 复制报告新增 `[detect]` `[clock]` `[cache]` `[actions]` `[snapshot]` 五段。
  
  ---
  
-@@ -35,7 +44,7 @@ douyin-probe/
+@@ -35,7 +53,7 @@ douyin-probe/
      └── log.js           环形日志 + 安全 JSON + 单调时钟
  ```
  
@@ -29,7 +38,7 @@ index bcef0cd..8158ba1 100644
  
  ---
  
-@@ -75,31 +84,36 @@ douyin-probe/
+@@ -75,31 +93,37 @@ douyin-probe/
  
  ```
  ┌──────────────────────────────┬─────────────────────────┐
@@ -64,13 +73,14 @@ index bcef0cd..8158ba1 100644
  ```
  
 -### 8 个按钮
-+### 10 个按钮
++### 11 个按钮
  
  | 按钮 | 作用 | 为什么需要它 |
  |---|---|---|
 -| 复制日志 | 把「环境 + 接口探测 + 统计 + 最后一帧的全部关键点 + 日志」拼成文本写入剪贴板 | 这是**唯一的取回通道**，请优先用它 |
 +| 复制日志 | 把「环境 + 接口探测 + 绘制策略 + 统计 + 最后一帧的全部关键点 + 日志」拼成文本写入剪贴板 | 这是**唯一的取回通道**，请优先用它 |
  | 抓一帧 | 把当前帧的完整字段与所有关键点写进滚动日志 | 想在屏幕上直接看全量数据时用 |
++| 抓快照 | 把当前手的**全部 22 点**按下标逐条写进日志（`#0(x,y)`…），并存入复制报告 | 回填骨架索引表用的就是这份；首次出现非 unknown 手势会自动抓一次 |
  | 重置计数 | 清零计数器 | 每测一种手势前点一次，便于算命中率 |
  | 镜像 | 只影响绘制（不动数据） | 检查骨架与手是否左右对上；如果开启后骨架跟着对齐，说明数据是原始未镜像的 |
 +| 缩放:cover/contain | cover=填满并裁边，contain=完整显示并留黑边 | **排查"比例不对"的第一手段**：切到 contain 后画面必须完全不裁切且不变形 |
@@ -78,7 +88,7 @@ index bcef0cd..8158ba1 100644
  | 检测:4帧 / 每帧 | 切换调用 `detect()` 的节流 | 验证官方「4 帧一次」的说法：切到"每帧"后看「检测间隔」是否还是被平台压住 |
  | 美颜:开/关 | 重启相机 | 官方示例传了 `beautify=true`，但没说开手势是否必须开美颜 —— 这两档各跑一次就知道了 |
  | gesture:开/关 | 重启相机 | 验证不传 `{gesture:true}` 时 `detect()` 是否还能用 |
-@@ -118,12 +132,37 @@ douyin-probe/
+@@ -118,12 +142,37 @@ douyin-probe/
  - `tt.createHandDetector 不存在（需基础库 1.66.0+，且开发者工具不支持）`
  - `detect 抛错: …`（同一条错误每秒只记一次，避免刷屏）
  - `drawImage 失败: …`
@@ -117,7 +127,7 @@ index bcef0cd..8158ba1 100644
  ### 7.1 关键点数量与顺序（最重要）
  
  1. 单手五指张开举进画面，**停住 2 秒**。
-@@ -174,11 +213,16 @@ douyin-probe/
+@@ -174,11 +223,16 @@ douyin-probe/
  
  ### 7.4 坐标系与对齐
  
@@ -137,7 +147,50 @@ index bcef0cd..8158ba1 100644
  
  ### 7.5 帧率与稳定性
  
-@@ -243,14 +287,24 @@ douyin-probe/
+@@ -198,6 +252,42 @@ douyin-probe/
+ 
+ ---
+ 
++## 7.7 下一轮真机：按这个顺序做（v3）
++
++**第 0 步｜先看大字横幅**（面板最顶上那条）：`act='unknown'  seq=0  点22`。这是全部结论的入口。
++
++**第 1 步｜判"耗时 0.0ms"属于哪种情况**（不要跳过，它决定后面所有数值可不可信）
++
++| 看哪一行 | 读数 | 说明 |
++|---|---|---|
++| `自校准 空转1e6 perf=? date=?` | `perf=0.00` 但 `date≥1` | **计时问题**：`performance.now()` 被冻结/粒度太粗 → 以后只看 date |
++| 同上 | perf 与 date 都读得出正数 | 时钟正常 → 再往下看 |
++| `缓存 同引用N次` | N 随调用次数一起涨，接近 100% | **返回缓存**：`detect()` 只是取最近结果，结果有延迟 |
++| `变化x/y帧 · Δmax=` | 手在动但 `Δmax=0` | 与上一条同时成立 → 确认是缓存 |
++| `检测 调用N次 · M/s` | N 不涨或 M≈0 | **没真正执行**（同时伴随"无手"或报错） |
++
++判读口诀：**调用次数在涨 = 执行了；date 有值而 perf=0 = 时钟坏了；同引用涨且 Δmax=0 = 缓存。**
++
++**第 2 步｜测四种手势**（这是当前第一优先级）
++
++对每种手势各做 10 次，每次保持约 1 秒，间隔 1 秒：
++
++1. 食指向上（`index_finger_up`）
++2. 握拳（`fist`）
++3. 张掌（`hand_open`）
++4. 双手合十（`namaste`）
++
++看**大字横幅**是否从 `'unknown'` 变成对应值；每变一次，`手势历史` 区就会多一行时间戳，同时日志多一条 `[action]`。
++
++- 如果**四种全是 unknown**：把距离改成 0.3m / 0.6m / 1.0m 各试一遍，再把手**完全静止 2 秒**试一次；仍然全 unknown 就把 `[actions]` 段和截图发回 —— 这属于"平台手势能力在本机型未生效"，要决定回退到"用 22 点自己判定"。
++- 如果**变了**：记下实际字符串（可能是 `index_finger_up` 的变体），这就是要写进映射表的键。
++
++**第 3 步｜抓 22 点快照**：点「抓快照」，日志里会出现 `#0(x,y) … #21(x,y)`；同时对照画面上的编号，记下 0/4/8/12/16/20/21 分别落在哪。
++
++**第 4 步｜双手入镜**：看 `本帧 手数` 能否到 2，两个 hand 是否都有 `点N` 与 `框`，`namaste` 是否触发。
++
++**第 5 步｜点「复制日志」**，把全文发回（`[detect]` `[clock]` `[cache]` `[actions]` `[snapshot]` 五段都在里面）。
++
+ ## 8. 需要发回什么
+ 
+ **最低限度（这三样）：**
+@@ -243,14 +333,37 @@ douyin-probe/
  - 到达 2 时两组都有 keyPoints：是 / 否（第二组是____）
  - namaste 是否会触发：会 / 不会
  
@@ -152,20 +205,34 @@ index bcef0cd..8158ba1 100644
 +- contain 下画面是否完整且不变形：是 / 否（若否，抄下 src→dst）
 +- 方向是否正常：正常 / 需 rot90 / 需 rot180 / 转完仍不对
 +
-+【Q5 坐标与帧率】
++【Q5 检测诊断（v3 新增，必填）】
++- 检测 调用____次，____/s；有手帧____
++- 耗时 perf=____ms，date=____ms
++- 自校准 空转1e6：perf=____ms，date=____ms
++- 缓存 同引用____次；结果变化____/____帧；Δmax=____
++- 据此判断：没执行 / 计时不准 / 返回缓存（三选一）____
++
++【Q6 坐标与帧率】
 +- 关键点坐标系：pixel / normalized，maxAbs=____
 +- 包围盒坐标系（面板单独标注）：pixel / normalized / 无
  - 骨架是否贴合：贴合 / 偏移约__像素 / 完全错位
- - fps：约____；检测间隔：约____ms；检测耗时：约____ms
+-- fps：约____；检测间隔：约____ms；检测耗时：约____ms
++- fps：约____；检测间隔：约____ms
  - 快速挥手是否丢失跟踪：是 / 否
  - 主观卡顿：明显 / 轻微 / 没有
  
 -【Q5 文档不一致】
-+【Q6 文档不一致】
++【Q7 手势与快照】
++- actions 历史行数：____（把 [actions] 段整段粘回来）
++- 四种手势是否出现过非 unknown：出现过 / 全 unknown
++- 22 点快照是否抓到：是（粘 [snapshot] 段）/ 否
++- 下标 0/4/8/12/16/20/21 分别落在：____
++
++【Q8 文档不一致】
  - 与文档不同的地方：____
  - 报错原文：____
  ```
-@@ -273,7 +327,7 @@ douyin-probe/
+@@ -273,7 +386,7 @@ douyin-probe/
  以下是**本工程写完后仍然完全未知**的，必须真机回报：
  
  1. `tt.createCamera()` / `Camera.start()` 在任何机型的实际表现（能否出画面、授权弹窗时机、前后台切换后是否掉流）。
@@ -174,7 +241,7 @@ index bcef0cd..8158ba1 100644
  3. `video.videoWidth` / `videoHeight` 是否存在（示例里是给 `video.width` 赋值的，可能只有 width/height）。
  4. `tt.createHandDetector()` 返回的 `Detector` 上 `detect` 的确切签名（同步/异步、参数、返回值形状）。
  5. `handInfo` 元素的**字段全集**、`keyPoints` 的确切点数与顺序。
-@@ -288,17 +342,16 @@ douyin-probe/
+@@ -288,17 +401,16 @@ douyin-probe/
  
  ### 已经验证过什么（只有这些）
  
@@ -200,7 +267,7 @@ index bcef0cd..8158ba1 100644
  
  ---
  
-@@ -311,6 +364,10 @@ douyin-probe/
+@@ -311,6 +423,10 @@ douyin-probe/
  | 相机一直 `starting` | 授权弹窗被拒 / 相机被占用 | 检查系统权限；关掉其它用相机的 App 后重进 |
  | 有画面但无关键点 | `gesture` 未开 / 距离过远（>1.5m） / 背景接近肤色 | 点「gesture:开」重启；靠近到 0.5m；换背景 |
  | 骨架画在画面外 | 坐标系判断错 | 记录 `maxAbs` 与 `space` 值并回报；可先点「镜像」看变化 |
@@ -212,10 +279,10 @@ index bcef0cd..8158ba1 100644
  | 点按钮没反应 | 触摸坐标与画布不一致 | 记录机型回报；这是第 11 节第 12 项要验证的内容 |
  
 diff --git a/douyin-probe/js/app.js b/douyin-probe/js/app.js
-index 2d89958..f1cbf82 100644
+index 2d89958..4b51349 100644
 --- a/douyin-probe/js/app.js
 +++ b/douyin-probe/js/app.js
-@@ -36,6 +36,11 @@ var S = {
+@@ -36,6 +36,23 @@ var S = {
    frame: 0,
    detectEveryFrame: false,
    mirror: false,
@@ -224,10 +291,30 @@ index 2d89958..f1cbf82 100644
 +  rotateManual: false,
 +  lastRotate: 0,
 +  lastStrategy: '',
++  // 诊断用：检测频率、时钟自校准、actions 变化历史、22 点快照
++  detectWindowAcc: 0,
++  detectWindowN: 0,
++  detectRate: 0,
++  calibPerf: -1,
++  calibDate: -1,
++  calibAcc: 0,
++  lastActionStr: '',
++  actionHistory: [],
++  snapshot: null,
++  snapshotTaken: false,
++  clockWarned: false,
    buttons: [],
    lastDetect: null,
    lastSpace: null,
-@@ -208,6 +213,13 @@ function onButton(id) {
+@@ -202,12 +219,21 @@ function onButton(id) {
+     copyReport();
+   } else if (id === 'dump') {
+     dumpFrame();
++  } else if (id === 'snap') {
++    takeSnapshot('manual');
+   } else if (id === 'reset') {
+     stats.reset();
+     log.push('[ui] 计数已重置，请重新做手势');
    } else if (id === 'mirror') {
      S.mirror = !S.mirror;
      log.push('[ui] 镜像=' + S.mirror);
@@ -241,7 +328,42 @@ index 2d89958..f1cbf82 100644
    } else if (id === 'cadence') {
      S.detectEveryFrame = !S.detectEveryFrame;
      log.push('[ui] 检测频率=' + (S.detectEveryFrame ? '每帧' : '每4帧'));
-@@ -298,10 +310,34 @@ function bestSpace(res) {
+@@ -255,6 +281,15 @@ function loop() {
+     }
+     S.lastDetectAt = t;
+ 
++    // 每秒实际调用次数：和"帧率/4"对照，判断节流是否真的生效
++    S.detectWindowAcc += dt;
++    S.detectWindowN++;
++    if (S.detectWindowAcc >= 1000) {
++      S.detectRate = Math.round((S.detectWindowN * 1000) / S.detectWindowAcc);
++      S.detectWindowAcc = 0;
++      S.detectWindowN = 0;
++    }
++
+     if (res.error) {
+       log.push('[error] detect: ' + res.error);
+     } else {
+@@ -262,7 +297,7 @@ function loop() {
+       stats.observe(res, space);
+       S.lastDetect = res;
+       S.lastSpace = space;
+-      det.setCostEma(res.cost);
++      watchAction(res, t);
+       if (res.hands.length > 0 && stats.raw().framesWithHands === 1) {
+         log.push('[first] 首次检测到手，已抓取完整字段，见下方 dump');
+         dumpFrame();
+@@ -270,6 +305,9 @@ function loop() {
+     }
+   }
+ 
++  // ---- 时钟自校准（判断 performance.now 是否被冻结/粗粒度）----
++  if (S.frame === 3 || S.frame % 120 === 0) calibrate();
++
+   // ---- 绘制 ----
+   try {
+     var V = buildViewModel();
+@@ -298,10 +336,34 @@ function bestSpace(res) {
   */
  function buildViewModel() {
    var info = env.systemInfo();
@@ -276,7 +398,7 @@ index 2d89958..f1cbf82 100644
    infoLines.push({ text: '抖音小游戏手势探针 v1', color: 'accent', bold: true });
    infoLines.push({
      text:
-@@ -333,6 +369,31 @@ function buildViewModel() {
+@@ -333,13 +395,73 @@ function buildViewModel() {
      color: cam.ready() ? 'ok' : 'err'
    });
  
@@ -308,7 +430,50 @@ index 2d89958..f1cbf82 100644
    infoLines.push({
      text:
        'fps ' + S.fps + ' · 检测 ' + (S.detectEveryFrame ? '每帧' : '4帧/次') +
-@@ -359,7 +420,7 @@ function buildViewModel() {
+-      ' · 间隔 ' + Math.round(S.detectIntervalEma) + 'ms · 耗时 ' + det.costEma().toFixed(1) + 'ms',
++      ' · 间隔 ' + Math.round(S.detectIntervalEma) + 'ms',
+     color: 'text'
+   });
+ 
++  // ---- 检测诊断：区分「没执行 / 计时不准 / 返回缓存」三种可能 ----
++  if (det.ok()) {
++    var perfCost = det.costEma();
++    var dateCost = det.costDateEma();
++    infoLines.push({
++      text: '检测 调用' + det.calls() + '次 · ' + S.detectRate + '/s · 有手帧' + det.nonEmptyFrames(),
++      color: 'text'
++    });
++    infoLines.push({
++      text: '耗时 perf=' + perfCost.toFixed(2) + 'ms date=' + dateCost.toFixed(2) + 'ms',
++      color: perfCost < 0.05 && dateCost > 0.5 ? 'err' : 'text'
++    });
++    infoLines.push({
++      text:
++        '缓存 同引用' + det.sameRefCount() + '次 · 变化' + det.changedFrames() + '/' +
++        det.nonEmptyFrames() + '帧 · Δmax=' + det.deltaMax().toFixed(1),
++      color: det.sameRefCount() > det.calls() * 0.8 && det.calls() > 5 ? 'err' : 'warn'
++    });
++    infoLines.push({
++      text:
++        '自校准 空转1e6 perf=' + (S.calibPerf < 0 ? '—' : S.calibPerf.toFixed(2) + 'ms') +
++        ' date=' + (S.calibDate < 0 ? '—' : S.calibDate + 'ms'),
++      color: S.calibPerf >= 0 && S.calibPerf < 0.05 && S.calibDate >= 1 ? 'err' : 'dim'
++    });
++  }
++
++  // ---- actions 变化历史（新→旧，最多 5 条）----
++  if (S.actionHistory.length) {
++    infoLines.push({ text: '手势历史(新→旧) 共' + S.actionHistory.length + '条', color: 'accent', bold: true });
++    for (var hi = S.actionHistory.length - 1; hi >= 0 && hi > S.actionHistory.length - 6; hi--) {
++      var ah = S.actionHistory[hi];
++      infoLines.push({ text: '  ' + ah.at + ' ' + ah.text + ' 点' + ah.points + ' seq' + ah.seq, color: 'dim' });
++    }
++  }
++
+   var res = S.lastDetect;
+   if (!res) {
+     infoLines.push({ text: '尚未产生检测结果（相机未就绪或 detector 不可用）', color: 'dim' });
+@@ -359,7 +481,7 @@ function buildViewModel() {
        infoLines.push({
          text:
            '手' + i + ' 点' + h.points.length + '(' + h.pointsField + ')' +
@@ -317,8 +482,16 @@ index 2d89958..f1cbf82 100644
            ' act=' + (h.actionsRaw === null ? '无' : JSON.stringify(h.actionsRaw)) + '(' + h.actionsType + ')' +
            ' seq=' + (h.seqAction === undefined ? '无' : h.seqAction),
          color: 'accent'
-@@ -382,6 +443,8 @@ function buildViewModel() {
+@@ -377,11 +499,16 @@ function buildViewModel() {
+   }
+   infoLines.push({ text: '检测帧报错 ' + raw.detectErrors + '（其余统计见复制日志）', color: 'dim' });
+ 
++  var banner = buildBanner(S.lastDetect);
++
+   var buttons = [
+     { id: 'copy', label: '复制日志' },
      { id: 'dump', label: '抓一帧' },
++    { id: 'snap', label: '抓快照' },
      { id: 'reset', label: '重置计数' },
      { id: 'mirror', label: '镜像:' + (S.mirror ? '开' : '关'), active: S.mirror },
 +    { id: 'mode', label: '缩放:' + S.mode, active: S.mode === 'contain' },
@@ -326,7 +499,41 @@ index 2d89958..f1cbf82 100644
      { id: 'cadence', label: S.detectEveryFrame ? '检测:每帧' : '检测:4帧', active: S.detectEveryFrame },
      { id: 'beautify', label: '美颜:' + (f.beautify ? '开' : '关'), active: f.beautify },
      { id: 'gesture', label: 'gesture:' + (f.gesture ? '开' : '关'), active: f.gesture },
-@@ -406,7 +469,13 @@ function pickVal(list, name) {
+@@ -392,12 +519,33 @@ function buildViewModel() {
+     infoLines: infoLines,
+     logLines: log.all(),
+     logScroll: S.logScroll,
++    banner: banner,
+     video: videoInfo,
+     hands: res && !res.error ? res.hands : [],
+     buttons: buttons
+   };
+ }
+ 
++/**
++ * 大字横幅：actions 原始值 + seq + 点数，放大显示，不用凑近读小字。
++ * @param {Object|null} res
++ * @returns {{text: string, color: string}}
++ */
++function buildBanner(res) {
++  if (!res) return { text: '等待检测…', color: 'dim' };
++  if (res.error) return { text: 'detect 报错: ' + res.error, color: 'err' };
++  if (!res.hands.length) return { text: '无手 · 手数=0', color: 'dim' };
++  var hand = res.hands[0];
++  var raw = hand.actionsRaw === null ? 'null' : JSON.stringify(hand.actionsRaw);
++  var isUnknown = String(raw).indexOf('unknown') !== -1 || String(raw) === 'null';
++  return {
++    text:
++      'act=' + raw + '   seq=' + (hand.seqAction === undefined ? '-' : hand.seqAction) +
++      '   点' + hand.points.length,
++    color: isUnknown ? 'warn' : 'ok'
++  };
++}
++
+ function pickVal(list, name) {
+   for (var i = 0; i < list.length; i++) {
+     if (list[i].name === name) return list[i].value;
+@@ -406,7 +554,13 @@ function pickVal(list, name) {
  }
  
  /**
@@ -341,7 +548,7 @@ index 2d89958..f1cbf82 100644
   */
  function buildVideoInfo() {
    if (!cam.ready()) {
-@@ -418,26 +487,86 @@ function buildVideoInfo() {
+@@ -418,26 +572,86 @@ function buildVideoInfo() {
    if (!vw || !vh) {
      return { ready: false, note: 'video 尺寸读不到（videoWidth/width 均为 0）' };
    }
@@ -437,17 +644,296 @@ index 2d89958..f1cbf82 100644
  /**
   * 坐标样例：取几个有代表性的下标，屏幕上直接可见。
   */
-@@ -513,6 +642,8 @@ function report() {
+@@ -487,6 +701,121 @@ function dumpFrame() {
+   log.push('[dump] === 结束 ===');
+ }
+ 
++/** 时间戳（用于 actions 历史与快照，方便和录屏对照） */
++function stamp() {
++  var d = new Date();
++  function p(n, w) {
++    var s = String(n);
++    while (s.length < w) s = '0' + s;
++    return s;
++  }
++  return p(d.getHours(), 2) + ':' + p(d.getMinutes(), 2) + ':' + p(d.getSeconds(), 2) + '.' + p(d.getMilliseconds(), 3);
++}
++
++/**
++ * 盯 actions：一旦原始值变化就落一行历史（带时间戳），并在首次出现非 unknown 时自动抓快照。
++ * @param {Object} res detect 结果
++ */
++function watchAction(res) {
++  var hand = res.hands.length ? res.hands[0] : null;
++  var rawStr = hand ? JSON.stringify(hand.actionsRaw) : '(无手)';
++  if (rawStr === S.lastActionStr) return;
++
++  var entry = {
++    at: stamp(),
++    text: rawStr,
++    points: hand ? hand.points.length : 0,
++    seq: hand && hand.seqAction !== undefined ? hand.seqAction : '-'
++  };
++  S.actionHistory.push(entry);
++  if (S.actionHistory.length > 40) S.actionHistory.shift();
++  log.push('[action] ' + (S.lastActionStr || '空') + ' → ' + rawStr + ' (点' + entry.points + ', seq=' + entry.seq + ')');
++  S.lastActionStr = rawStr;
++
++  if (!S.snapshotTaken && hand && hand.points.length >= 22 && rawStr.indexOf('unknown') === -1) {
++    takeSnapshot('auto:首次非unknown');
++  }
++}
++
++/**
++ * 22 点完整快照：把下标 → 坐标逐条写进日志，同时留在 S.snapshot 里供复制报告使用。
++ * @param {string} tag 来源标记
++ */
++function takeSnapshot(tag) {
++  var res = S.lastDetect;
++  if (!res || !res.hands.length) {
++    log.push('[snap] 当前没有手，无法快照');
++    return;
++  }
++  var hands = [];
++  var i;
++  var k;
++  for (i = 0; i < res.hands.length; i++) {
++    var h = res.hands[i];
++    var arr = [];
++    for (k = 0; k < h.points.length; k++) {
++      arr.push({
++        i: k,
++        x: Math.round(h.points[k].x * 10) / 10,
++        y: Math.round(h.points[k].y * 10) / 10
++      });
++    }
++    hands.push({
++      n: h.points.length,
++      pointsField: h.pointsField,
++      keys: h.keys.slice(),
++      bbox: h.bbox,
++      actionsRaw: h.actionsRaw,
++      seqAction: h.seqAction === undefined ? null : h.seqAction,
++      points: arr
++    });
++  }
++  S.snapshot = {
++    at: stamp(),
++    tag: tag || 'manual',
++    space: S.lastSpace ? S.lastSpace.space : '?',
++    maxAbs: S.lastSpace ? S.lastSpace.maxAbs : 0,
++    hands: hands
++  };
++  S.snapshotTaken = true;
++
++  log.push('[snap] === 快照 ' + S.snapshot.at + ' (' + S.snapshot.tag + ') 坐标系=' + S.snapshot.space + ' ===');
++  for (i = 0; i < hands.length; i++) {
++    log.push('[snap] hand' + i + ' 点=' + hands[i].n + ' 字段=' + hands[i].keys.join(','));
++    var line = '';
++    for (k = 0; k < hands[i].points.length; k++) {
++      var p = hands[i].points[k];
++      line += '#' + p.i + '(' + p.x + ',' + p.y + ') ';
++      if ((k + 1) % 5 === 0) {
++        log.push('[snap] h' + i + ' ' + line);
++        line = '';
++      }
++    }
++    if (line) log.push('[snap] h' + i + ' ' + line);
++  }
++  log.push('[snap] === 快照结束（可点复制日志带回）===');
++}
++
++/**
++ * 时钟自校准：跑一段已知量级的空转，用两个时钟分别计时。
++ * 如果 perf 读出 0 而 date 读出正数，就说明 performance.now 被冻结/粒度太粗，
++ * 「耗时 0.0ms」是计时问题而不是检测没执行。
++ */
++function calibrate() {
++  var p0 = now();
++  var d0 = Date.now();
++  var acc = 0;
++  for (var i = 0; i < 1000000; i++) acc = (acc + (i % 7)) | 0;
++  S.calibPerf = now() - p0;
++  S.calibDate = Date.now() - d0;
++  S.calibAcc = acc;
++
++  if (S.calibPerf < 0.05 && S.calibDate >= 1 && !S.clockWarned) {
++    S.clockWarned = true;
++    log.push('[clock] perf 读不出空转耗时(0.00ms) 而 date=' + S.calibDate + 'ms → detect 耗时读数不可信，请以 date 为准');
++  }
++}
++
+ /**
+  * 组装可复制的报告文本。
+  */
+@@ -513,6 +842,53 @@ function report() {
    }
    out.push('[perf] fps=' + S.fps + ' detectInterval=' + Math.round(S.detectIntervalEma) + 'ms detectCost=' + det.costEma().toFixed(1) + 'ms cadence=' + (S.detectEveryFrame ? 'everyFrame' : 'every4Frames'));
    out.push('[space] ' + (S.lastSpace ? S.lastSpace.space + ' maxAbs=' + S.lastSpace.maxAbs.toFixed(1) : 'unknown'));
 +  out.push('[view] ' + (S.lastStrategy || 'n/a') + ' | ' + (S.lastGeo || 'n/a'));
 +  out.push('[bbox] space=' + (S.lastBboxSpace || 'none'));
++  out.push(
++    '[detect] calls=' + det.calls() + ' rate=' + S.detectRate + '/s interval=' +
++    Math.round(S.detectIntervalEma) + 'ms costPerf=' + det.costEma().toFixed(2) +
++    'ms costDate=' + det.costDateEma().toFixed(2) + 'ms nonEmptyFrames=' + det.nonEmptyFrames()
++  );
++  out.push(
++    '[clock] busyLoop1e6 perf=' + (S.calibPerf < 0 ? 'n/a' : S.calibPerf.toFixed(3) + 'ms') +
++    ' date=' + (S.calibDate < 0 ? 'n/a' : S.calibDate + 'ms')
++  );
++  out.push(
++    '[cache] sameRef=' + det.sameRefCount() + ' changed=' + det.changedFrames() + '/' +
++    det.nonEmptyFrames() + ' deltaMax=' + det.deltaMax().toFixed(2)
++  );
++
++  out.push('[actions] history=' + S.actionHistory.length);
++  for (i = 0; i < S.actionHistory.length; i++) {
++    var ah = S.actionHistory[i];
++    out.push('  ' + ah.at + ' ' + ah.text + ' points=' + ah.points + ' seq=' + ah.seq);
++  }
++
++  if (S.snapshot) {
++    out.push(
++      '[snapshot] at=' + S.snapshot.at + ' by=' + S.snapshot.tag +
++      ' space=' + S.snapshot.space + ' maxAbs=' + S.snapshot.maxAbs
++    );
++    for (i = 0; i < S.snapshot.hands.length; i++) {
++      var sh = S.snapshot.hands[i];
++      out.push(
++        '  hand' + i + ' n=' + sh.n + ' field=' + sh.pointsField +
++        ' actions=' + JSON.stringify(sh.actionsRaw) +
++        ' bbox=' + JSON.stringify(sh.bbox)
++      );
++      var sline = '';
++      for (var si = 0; si < sh.points.length; si++) {
++        sline += '#' + sh.points[si].i + '(' + sh.points[si].x + ',' + sh.points[si].y + ') ';
++        if ((si + 1) % 6 === 0) {
++          out.push('    ' + sline);
++          sline = '';
++        }
++      }
++      if (sline) out.push('    ' + sline);
++    }
++  } else {
++    out.push('[snapshot] none（点「抓快照」或等首次非 unknown 手势）');
++  }
    out.push('[stats]');
    var sl = stats.lines();
    for (i = 0; i < sl.length; i++) out.push('  ' + sl[i]);
+diff --git a/douyin-probe/js/detector.js b/douyin-probe/js/detector.js
+index 87e3d5b..368b9db 100644
+--- a/douyin-probe/js/detector.js
++++ b/douyin-probe/js/detector.js
+@@ -128,8 +128,32 @@ function createDetector(log, clock) {
+   var ok = false;
+   var error = '';
+   var calls = 0;
+-  var costEma = 0;
++  var costEma = 0; // performance 时钟测得的耗时
++  var costDateEma = 0; // Date.now 对照测得的耗时（用来判断时钟是否可用）
+   var lastErrorAt = 0;
++  var lastRaw = null;
++  var sameRefCount = 0;
++  var nonEmptyFrames = 0;
++  var changedFrames = 0;
++  var deltaMax = 0;
++  var prevPoints = null;
++
++  /**
++   * 两组关键点的最大坐标位移（判断"结果是不是在动"）。
++   * @param {Array|null} a
++   * @param {Array|null} b
++   * @returns {number|null} 点数不同或为空时返回 null
++   */
++  function pointsDelta(a, b) {
++    if (!a || !b || a.length !== b.length || a.length === 0) return null;
++    var m = 0;
++    for (var i = 0; i < a.length; i++) {
++      var dx = Math.abs((a[i].x || 0) - (b[i].x || 0));
++      var dy = Math.abs((a[i].y || 0) - (b[i].y || 0));
++      if (dx + dy > m) m = dx + dy;
++    }
++    return m;
++  }
+ 
+   function init() {
+     if (typeof tt === 'undefined' || !tt || typeof tt.createHandDetector !== 'function') {
+@@ -171,6 +195,7 @@ function createDetector(log, clock) {
+     }
+ 
+     var t0 = clock();
++    var d0 = Date.now();
+     var raw;
+     try {
+       raw = detector.detect(video);
+@@ -184,7 +209,18 @@ function createDetector(log, clock) {
+       result.error = e && e.message ? e.message : String(e);
+       return result;
+     }
+-    result.cost = clock() - t0;
++    // 两个时钟同时打点：perf 可能是被冻结/粗粒度的假时钟，Date.now 作对照
++    result.costPerf = clock() - t0;
++    result.costDate = Date.now() - d0;
++    result.cost = result.costPerf;
++    costEma = costEma === 0 ? result.costPerf : costEma * 0.8 + result.costPerf * 0.2;
++    costDateEma = costDateEma === 0 ? result.costDate : costDateEma * 0.8 + result.costDate * 0.2;
++
++    // 同一个数组对象被反复返回 = 平台在给缓存（不是每次新算）
++    result.sameRef = raw !== null && raw === lastRaw;
++    if (result.sameRef) sameRefCount++;
++    lastRaw = raw;
++
+     result.rawType = Array.isArray(raw) ? 'array' : typeof raw;
+ 
+     calls++;
+@@ -194,6 +230,18 @@ function createDetector(log, clock) {
+         result.hands.push(normalizeHand(raw[i], i));
+       }
+     }
++    if (result.hands.length > 0) nonEmptyFrames++;
++
++    // 结果是否在变化：手不动时 Δ 应接近 0，手在动时 Δ 必须 > 0。
++    // 若 Δ 恒为 0 且 sameRef 恒为真 → 就是"返回缓存"。
++    var pts = result.hands.length && result.hands[0].points.length ? result.hands[0].points : null;
++    result.delta = pointsDelta(prevPoints, pts);
++    if (result.delta !== null) {
++      if (result.delta > 0.01) changedFrames++;
++      if (result.delta > deltaMax) deltaMax = result.delta;
++    }
++    if (pts) prevPoints = pts;
++
+     return result;
+   }
+ 
+@@ -209,11 +257,23 @@ function createDetector(log, clock) {
+     calls: function () {
+       return calls;
+     },
+-    setCostEma: function (v) {
+-      costEma = costEma === 0 ? v : costEma * 0.8 + v * 0.2;
+-    },
+     costEma: function () {
+       return costEma;
++    },
++    costDateEma: function () {
++      return costDateEma;
++    },
++    sameRefCount: function () {
++      return sameRefCount;
++    },
++    nonEmptyFrames: function () {
++      return nonEmptyFrames;
++    },
++    changedFrames: function () {
++      return changedFrames;
++    },
++    deltaMax: function () {
++      return deltaMax;
+     }
+   };
+ }
 diff --git a/douyin-probe/js/draw.js b/douyin-probe/js/draw.js
-index c45b22a..552aca3 100644
+index c45b22a..6d8d3c3 100644
 --- a/douyin-probe/js/draw.js
 +++ b/douyin-probe/js/draw.js
 @@ -115,7 +115,7 @@ function layout(W, H) {
@@ -459,7 +945,43 @@ index c45b22a..552aca3 100644
    var btnGap = Math.round(L.pad * 0.8);
    var btnCols = 3;
    var btnRows = Math.max(1, Math.ceil(V.buttons.length / btnCols));
-@@ -200,50 +200,64 @@ function drawVideo(ctx, L, V) {
+@@ -138,6 +138,35 @@ function draw(ctx, W, H, V) {
+   var innerW = L.panel.w - L.pad * 2;
+   var y = L.panel.y + L.pad;
+ 
++  // ---- 大字横幅：actions 原始值（不用凑近读小字）----
++  if (V.banner) {
++    var banH = Math.round(L.base * 2.5);
++    ctx.fillStyle = 'rgba(255,255,255,0.07)';
++    roundRect(ctx, x - 2, y, innerW + 4, banH, 4);
++    ctx.fill();
++    ctx.fillStyle = COLORS.panelLine;
++    ctx.lineWidth = 1;
++    ctx.stroke();
++
++    var bColor = COLORS.text;
++    if (V.banner.color === 'err') bColor = COLORS.err;
++    else if (V.banner.color === 'warn') bColor = COLORS.warn;
++    else if (V.banner.color === 'ok') bColor = COLORS.ok;
++    else if (V.banner.color === 'dim') bColor = COLORS.dim;
++
++    var bigFs = Math.round(L.base * 1.75);
++    font(ctx, bigFs, true);
++    var bText = String(V.banner.text);
++    var bW = ctx.measureText(bText).width;
++    if (bW > innerW - 8) {
++      bigFs = Math.max(9, Math.floor((bigFs * (innerW - 8)) / bW));
++      font(ctx, bigFs, true);
++    }
++    ctx.fillStyle = bColor;
++    ctx.fillText(bText, x + 2, y + Math.round((banH - bigFs) / 2));
++    y += banH + Math.round(L.pad * 0.6);
++  }
++
+   // ---- 信息区 ----
+   font(ctx, L.base, false);
+   for (var i = 0; i < V.infoLines.length; i++) {
+@@ -200,50 +229,64 @@ function drawVideo(ctx, L, V) {
      return;
    }
  
@@ -545,7 +1067,7 @@ index c45b22a..552aca3 100644
      ctx.strokeStyle = COLORS.bbox;
      ctx.lineWidth = 1.5;
      ctx.strokeRect(Math.min(b.x, b2.x), Math.min(b.y, b2.y), Math.abs(b2.x - b.x), Math.abs(b2.y - b.y));
-@@ -255,8 +269,8 @@ function drawHand(ctx, L, r, info, hand) {
+@@ -255,40 +298,71 @@ function drawHand(ctx, L, r, info, hand) {
      ctx.lineWidth = 2;
      ctx.beginPath();
      for (i = 0; i < SEGMENTS21.length; i++) {
@@ -556,16 +1078,35 @@ index c45b22a..552aca3 100644
        ctx.moveTo(a.x, a.y);
        ctx.lineTo(c.x, c.y);
      }
-@@ -266,7 +280,7 @@ function drawHand(ctx, L, r, info, hand) {
-   // 点 + 下标
-   font(ctx, Math.max(9, L.base * 0.78), false);
+     ctx.stroke();
+   }
+ 
+-  // 点 + 下标
+-  font(ctx, Math.max(9, L.base * 0.78), false);
++  // 点 + 下标（下标是判断"22 点顺序"的唯一依据，字号不能再小）
++  var labelFont = Math.max(10, Math.round(L.base * 0.95));
++  font(ctx, labelFont, false);
    for (i = 0; i < pts.length; i++) {
 -    var p = mapPoint(info, r, pts[i].x, pts[i].y);
 +    var p = mapPoint(info, pts[i].x, pts[i].y);
      ctx.fillStyle = COLORS.joint;
      ctx.beginPath();
      ctx.arc(p.x, p.y, 2.5, 0, Math.PI * 2);
-@@ -279,16 +293,41 @@ function drawHand(ctx, L, r, info, hand) {
+     ctx.fill();
+-    ctx.fillStyle = 'rgba(0,0,0,0.65)';
+-    ctx.fillText(String(i), p.x + 4, p.y - 4);
+-    ctx.fillStyle = COLORS.accent;
+-    ctx.fillText(String(i), p.x + 3, p.y - 5);
++
++    var label = String(i);
++    var lw = ctx.measureText(label).width;
++    // 深色底衬 + 高对比字，保证在任何画面背景下都能读
++    ctx.fillStyle = 'rgba(0,0,0,0.62)';
++    ctx.fillRect(p.x + 3, p.y - labelFont - 2, lw + 4, labelFont + 3);
++    // 下标 >=21 的点用洋红标出（文档只说 21 个，多出来的正是要确认的那个）
++    ctx.fillStyle = i >= 21 ? '#ff4fd8' : '#8ee6ff';
++    ctx.fillText(label, p.x + 5, p.y - labelFont - 1);
+   }
  }
  
  /**
@@ -616,7 +1157,7 @@ index c45b22a..552aca3 100644
  }
  
  function drawLog(ctx, L, x, y, w, h, V) {
-@@ -349,6 +388,7 @@ function drawButton(ctx, L, rect, btn) {
+@@ -349,6 +423,7 @@ function drawButton(ctx, L, rect, btn) {
  module.exports = {
    draw: draw,
    layout: layout,
