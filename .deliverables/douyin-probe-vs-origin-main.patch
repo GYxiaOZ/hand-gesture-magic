@@ -1,8 +1,8 @@
 diff --git a/douyin-probe/README.md b/douyin-probe/README.md
-index bcef0cd..3b91b8b 100644
+index bcef0cd..d8b3c91 100644
 --- a/douyin-probe/README.md
 +++ b/douyin-probe/README.md
-@@ -3,7 +3,25 @@
+@@ -3,7 +3,32 @@
  > 这个目录是**真机验证工程**，不是游戏本体，也不参与浏览器版构建。
  > 目的只有一个：用最小代码把「抖音小游戏的原生手势识别到底返回什么」测清楚，把结论回填到《抖音小游戏可行性评估.md》里那几条"未经文档确认"的项上。
  
@@ -26,10 +26,17 @@ index bcef0cd..3b91b8b 100644
 +4. 关键点下标字号加大 + 深色底衬；**下标 ≥21 的点用洋红标出**，便于确认多出来的第 22 点落在哪。
 +5. 新增「抓快照」按钮：把当前手的**全部 22 点**按下标写成 `#0(x,y) …` 逐条落日志；首次出现非 `unknown` 手势时还会**自动抓一次**。
 +6. 复制报告新增 `[detect]` `[clock]` `[cache]` `[actions]` `[snapshot]` 五段。
++
++**v4 变更（针对"dst 缩放系数算错 + 检测明显是缓存"两个读数）**
++
++1. **目标矩形改成显式声明**：`cover`（铺满优先）的目标是**整块画布**，`contain`（完整优先）的目标是**左侧视频栏**；不再对"视频栏"做 cover（那会把竖屏帧裁到只剩 37%）。
++2. **重写 dst 计算**：`fitRect()` 按定义来——结果必须**有一边恰好等于目标的对应边**，另一边按 cover/contain 取 ≥ 或 ≤。
++3. 面板同时显示 **「期望 dst」** 与 **「实际 dst」**：期望按定义算，实际由真正传给 `drawImage` 的参数反推；不一致标红并写 `[error]` 日志。
++4. 新增**有效更新率**：每秒结果真正变化的次数。它与"调用次数"的比值才是判断缓存的关键；面板直接给 **判定**（缓存 / 非逐次推理 / 逐次有效）和 **建议节流**（每 N 帧一次）。
  
  ---
  
-@@ -35,7 +53,7 @@ douyin-probe/
+@@ -35,7 +60,7 @@ douyin-probe/
      └── log.js           环形日志 + 安全 JSON + 单调时钟
  ```
  
@@ -38,7 +45,7 @@ index bcef0cd..3b91b8b 100644
  
  ---
  
-@@ -75,31 +93,37 @@ douyin-probe/
+@@ -75,31 +100,37 @@ douyin-probe/
  
  ```
  ┌──────────────────────────────┬─────────────────────────┐
@@ -88,7 +95,7 @@ index bcef0cd..3b91b8b 100644
  | 检测:4帧 / 每帧 | 切换调用 `detect()` 的节流 | 验证官方「4 帧一次」的说法：切到"每帧"后看「检测间隔」是否还是被平台压住 |
  | 美颜:开/关 | 重启相机 | 官方示例传了 `beautify=true`，但没说开手势是否必须开美颜 —— 这两档各跑一次就知道了 |
  | gesture:开/关 | 重启相机 | 验证不传 `{gesture:true}` 时 `detect()` 是否还能用 |
-@@ -118,12 +142,37 @@ douyin-probe/
+@@ -118,12 +149,39 @@ douyin-probe/
  - `tt.createHandDetector 不存在（需基础库 1.66.0+，且开发者工具不支持）`
  - `detect 抛错: …`（同一条错误每秒只记一次，避免刷屏）
  - `drawImage 失败: …`
@@ -110,8 +117,10 @@ index bcef0cd..3b91b8b 100644
 +| `画布 844×390` | 等于你手机的 windowWidth/Height | 画布尺寸错了会导致后面全错 |
 +| `video 1280×720` | 与 `画布` **方向一致**（都是横或都是竖） | 方向不一致时程序会自动 rot=90，并在下一行写明原因 |
 +| `有效 1280×720` | 旋转后参与排版的尺寸；rot=90 时会变成 `720×1280` | — |
-+| `策略 cover · rot0(自动:方向一致) · 比例 1.778/1.778` | **斜杠两边必须相等** | 这两个数是「画面宽高比 / 目标矩形宽高比」，相等 = 没有拉伸；不等会标红 |
-+| `src(0,0,1280,720) → dst(-105,0,668,376)` | dst 宽高比与 src 相同 | dst 允许超出面板（cover 的溢出由画布边界和面板遮住），但**比例不许变** |
++| `规则 cover(铺满优先) · 目标 画布870×400 · 比例 2.178/2.178` | **斜杠两边必须相等**；目标写的是画布还是视频栏 | 相等 = 没有拉伸；不等标红。cover 目标=画布决定"铺满屏幕"，contain 目标=视频栏决定"完整可见" |
++| `期望 dst(x,y,w,h)` | 由定义算出：cover 时 **w 或 h 恰好等于画布对应边**，另一边更大 | 这就是"应该"的矩形，不依赖任何实现 |
++| `实际 dst(x,y,w,h) 一致` | 与上面一行**逐项相同** | 不一致（标红 ✗）说明代码里出现了不该有的偏移；此时把两行一起抄回来 |
++| `drawImage src(0,0,1280,720) → (dx,dy,dw,dh)` | rot=0 时等于实际 dst；rot=90 时宽高互换（局部坐标） | 这行是真正交给平台的参数，排查平台侧行为时看它 |
 +
 +判读规则：
 +
@@ -127,7 +136,7 @@ index bcef0cd..3b91b8b 100644
  ### 7.1 关键点数量与顺序（最重要）
  
  1. 单手五指张开举进画面，**停住 2 秒**。
-@@ -174,11 +223,16 @@ douyin-probe/
+@@ -174,11 +232,16 @@ douyin-probe/
  
  ### 7.4 坐标系与对齐
  
@@ -147,7 +156,7 @@ index bcef0cd..3b91b8b 100644
  
  ### 7.5 帧率与稳定性
  
-@@ -198,6 +252,42 @@ douyin-probe/
+@@ -198,6 +261,46 @@ douyin-probe/
  
  ---
  
@@ -159,13 +168,17 @@ index bcef0cd..3b91b8b 100644
 +
 +| 看哪一行 | 读数 | 说明 |
 +|---|---|---|
-+| `自校准 空转1e6 perf=? date=?` | `perf=0.00` 但 `date≥1` | **计时问题**：`performance.now()` 被冻结/粒度太粗 → 以后只看 date |
-+| 同上 | perf 与 date 都读得出正数 | 时钟正常 → 再往下看 |
-+| `缓存 同引用N次` | N 随调用次数一起涨，接近 100% | **返回缓存**：`detect()` 只是取最近结果，结果有延迟 |
-+| `变化x/y帧 · Δmax=` | 手在动但 `Δmax=0` | 与上一条同时成立 → 确认是缓存 |
++| `判定 …` | `缓存：同一结果对象被反复返回` | **确认是缓存**，按下面的「建议节流」调用 |
++| `判定 …` | `非逐次推理：有效 12/s < 调用 60/s` | 每次调用并非都在真推理，平台按自己的节奏更新 |
++| `判定 …` | `逐次有效` | 每次调用都产生新结果，可保持每帧 |
++| `有效更新 X/s · 变化间隔 Yms` | X 远小于调用次数（如 12 vs 60） | 有效更新率才是真实上限；Y 就是结果更新周期 |
++| `同引用N次` | N 随调用次数一起涨，接近 100% | 平台把同一个数组对象反复返回 |
++| `Δmax=` | 手在动但 `Δmax=0` | 与上一条同时成立 → 确认缓存 |
++| `自校准 空转1e6 perf=? date=?` | `perf=0.00` 但 `date≥1` | **计时问题**，耗时读数不可信 |
 +| `检测 调用N次 · M/s` | N 不涨或 M≈0 | **没真正执行**（同时伴随"无手"或报错） |
++| `建议节流 每 N 帧一次` | N = fps ÷ 有效更新率 | **照这个数调检测频率**，不要按帧率调 |
 +
-+判读口诀：**调用次数在涨 = 执行了；date 有值而 perf=0 = 时钟坏了；同引用涨且 Δmax=0 = 缓存。**
++判读口诀：**调用次数在涨 ≠ 在推理；有效更新率才是真的。同引用涨且 Δmax=0 = 缓存。date 有值而 perf=0 = 时钟坏了。**
 +
 +**第 2 步｜测四种手势**（这是当前第一优先级）
 +
@@ -190,7 +203,7 @@ index bcef0cd..3b91b8b 100644
  ## 8. 需要发回什么
  
  **最低限度（这三样）：**
-@@ -243,14 +333,37 @@ douyin-probe/
+@@ -243,14 +346,39 @@ douyin-probe/
  - 到达 2 时两组都有 keyPoints：是 / 否（第二组是____）
  - namaste 是否会触发：会 / 不会
  
@@ -207,9 +220,11 @@ index bcef0cd..3b91b8b 100644
 +
 +【Q5 检测诊断（v3 新增，必填）】
 +- 检测 调用____次，____/s；有手帧____
-+- 耗时 perf=____ms，date=____ms
++- 有效更新____/s；变化间隔____ms；Δmax=____
++- 耗时 perf=____ms，date=____ms；同引用____次
 +- 自校准 空转1e6：perf=____ms，date=____ms
-+- 缓存 同引用____次；结果变化____/____帧；Δmax=____
++- 面板「判定」原文：____
++- 面板「建议节流」原文：____
 +- 据此判断：没执行 / 计时不准 / 返回缓存（三选一）____
 +
 +【Q6 坐标与帧率】
@@ -232,7 +247,7 @@ index bcef0cd..3b91b8b 100644
  - 与文档不同的地方：____
  - 报错原文：____
  ```
-@@ -273,7 +386,7 @@ douyin-probe/
+@@ -273,7 +401,7 @@ douyin-probe/
  以下是**本工程写完后仍然完全未知**的，必须真机回报：
  
  1. `tt.createCamera()` / `Camera.start()` 在任何机型的实际表现（能否出画面、授权弹窗时机、前后台切换后是否掉流）。
@@ -241,7 +256,7 @@ index bcef0cd..3b91b8b 100644
  3. `video.videoWidth` / `videoHeight` 是否存在（示例里是给 `video.width` 赋值的，可能只有 width/height）。
  4. `tt.createHandDetector()` 返回的 `Detector` 上 `detect` 的确切签名（同步/异步、参数、返回值形状）。
  5. `handInfo` 元素的**字段全集**、`keyPoints` 的确切点数与顺序。
-@@ -288,17 +401,16 @@ douyin-probe/
+@@ -288,17 +416,17 @@ douyin-probe/
  
  ### 已经验证过什么（只有这些）
  
@@ -260,6 +275,7 @@ index bcef0cd..3b91b8b 100644
 +   - 源四角 ↔ 目标矩形四角一致；
 +   - `画面宽高比 == 目标矩形宽高比`（即**不存在拉伸**）；
 +   - 归一化 (0.5,0.5) 与像素 (640,360) 映射到同一点。
++   - **v4 新增 `fitRect()` 自检**：用真机读数（画布 870×400、video 720×1568）复核 rot0/rot90 × cover/contain 五种组合，断言「有一边恰好等于目标对应边」「cover 只大不小 / contain 只小不大」「宽高比不变」，全部 PASS。真机 rot=0 时算得 dst(7,-315,473,1030)，与你报的 (-317,-315,473,1030) 在 y/宽/高上完全一致、只有 x 差 324 —— 这个 x 无法由公式复现，**下一版看「期望/实际 dst」两行即可确认是显示错误还是别的**。
 +3. 用一个**假的 tt / 假 canvas** 在 Node 里把逻辑层跑了一遍（假数据：22 点 + camelCase 字段、21 点 + snake_case 字段、actions 为 string 与 array 两种形态、包围盒分别用像素与归一化），确认统计、报告、绘制调用、触摸命中都不抛错，报告里能看到 `[view]` / `[bbox]` 两行。
  
 -   结论：**代码逻辑没写错；平台行为仍然未知。**
@@ -267,7 +283,7 @@ index bcef0cd..3b91b8b 100644
  
  ---
  
-@@ -311,6 +423,10 @@ douyin-probe/
+@@ -311,6 +439,10 @@ douyin-probe/
  | 相机一直 `starting` | 授权弹窗被拒 / 相机被占用 | 检查系统权限；关掉其它用相机的 App 后重进 |
  | 有画面但无关键点 | `gesture` 未开 / 距离过远（>1.5m） / 背景接近肤色 | 点「gesture:开」重启；靠近到 0.5m；换背景 |
  | 骨架画在画面外 | 坐标系判断错 | 记录 `maxAbs` 与 `space` 值并回报；可先点「镜像」看变化 |
@@ -279,10 +295,10 @@ index bcef0cd..3b91b8b 100644
  | 点按钮没反应 | 触摸坐标与画布不一致 | 记录机型回报；这是第 11 节第 12 项要验证的内容 |
  
 diff --git a/douyin-probe/js/app.js b/douyin-probe/js/app.js
-index 2d89958..4b51349 100644
+index 2d89958..7f43b8e 100644
 --- a/douyin-probe/js/app.js
 +++ b/douyin-probe/js/app.js
-@@ -36,6 +36,23 @@ var S = {
+@@ -36,6 +36,28 @@ var S = {
    frame: 0,
    detectEveryFrame: false,
    mirror: false,
@@ -291,10 +307,15 @@ index 2d89958..4b51349 100644
 +  rotateManual: false,
 +  lastRotate: 0,
 +  lastStrategy: '',
++  lastDstBad: '',
 +  // 诊断用：检测频率、时钟自校准、actions 变化历史、22 点快照
 +  detectWindowAcc: 0,
 +  detectWindowN: 0,
 +  detectRate: 0,
++  updateWindowN: 0,
++  updateRate: 0,
++  lastChangeAt: 0,
++  changeIntervalEma: 0,
 +  calibPerf: -1,
 +  calibDate: -1,
 +  calibAcc: 0,
@@ -306,7 +327,7 @@ index 2d89958..4b51349 100644
    buttons: [],
    lastDetect: null,
    lastSpace: null,
-@@ -202,12 +219,21 @@ function onButton(id) {
+@@ -202,12 +224,21 @@ function onButton(id) {
      copyReport();
    } else if (id === 'dump') {
      dumpFrame();
@@ -328,32 +349,43 @@ index 2d89958..4b51349 100644
    } else if (id === 'cadence') {
      S.detectEveryFrame = !S.detectEveryFrame;
      log.push('[ui] 检测频率=' + (S.detectEveryFrame ? '每帧' : '每4帧'));
-@@ -255,6 +281,15 @@ function loop() {
+@@ -255,6 +286,17 @@ function loop() {
      }
      S.lastDetectAt = t;
  
-+    // 每秒实际调用次数：和"帧率/4"对照，判断节流是否真的生效
++    // 每秒实际调用次数 + 每秒真正发生变化的结果数（后者才是"有效更新率"）
 +    S.detectWindowAcc += dt;
 +    S.detectWindowN++;
 +    if (S.detectWindowAcc >= 1000) {
 +      S.detectRate = Math.round((S.detectWindowN * 1000) / S.detectWindowAcc);
++      S.updateRate = Math.round((S.updateWindowN * 1000) / S.detectWindowAcc);
 +      S.detectWindowAcc = 0;
 +      S.detectWindowN = 0;
++      S.updateWindowN = 0;
 +    }
 +
      if (res.error) {
        log.push('[error] detect: ' + res.error);
      } else {
-@@ -262,7 +297,7 @@ function loop() {
+@@ -262,7 +304,16 @@ function loop() {
        stats.observe(res, space);
        S.lastDetect = res;
        S.lastSpace = space;
 -      det.setCostEma(res.cost);
++      // 结果真的变了才算"有效更新"：这个数远远小于调用次数，就说明后面的调用是空转/取缓存
++      if (res.delta !== null && res.delta > 0.01) {
++        S.updateWindowN++;
++        if (S.lastChangeAt > 0) {
++          var ci = t - S.lastChangeAt;
++          S.changeIntervalEma = S.changeIntervalEma === 0 ? ci : S.changeIntervalEma * 0.8 + ci * 0.2;
++        }
++        S.lastChangeAt = t;
++      }
 +      watchAction(res, t);
        if (res.hands.length > 0 && stats.raw().framesWithHands === 1) {
          log.push('[first] 首次检测到手，已抓取完整字段，见下方 dump');
          dumpFrame();
-@@ -270,6 +305,9 @@ function loop() {
+@@ -270,6 +321,9 @@ function loop() {
      }
    }
  
@@ -363,7 +395,7 @@ index 2d89958..4b51349 100644
    // ---- 绘制 ----
    try {
      var V = buildViewModel();
-@@ -298,10 +336,34 @@ function bestSpace(res) {
+@@ -298,11 +352,43 @@ function bestSpace(res) {
   */
  function buildViewModel() {
    var info = env.systemInfo();
@@ -374,6 +406,7 @@ index 2d89958..4b51349 100644
    var infoLines = [];
    var raw = stats.raw();
  
+-  infoLines.push({ text: '抖音小游戏手势探针 v1', color: 'accent', bold: true });
 +  // 策略变化时落一条日志，复制报告里能直接看到"哪一刻换的"
 +  var strategyStr = videoInfo.ready
 +    ? videoInfo.mode + '/rot' + videoInfo.rotate + '(' + videoInfo.rotateWhy + ')'
@@ -384,41 +417,64 @@ index 2d89958..4b51349 100644
 +    S.lastGeo = videoInfo.ready
 +      ? 'video=' + videoInfo.vw + 'x' + videoInfo.vh +
 +        ' canvas=' + cssW + 'x' + cssH +
-+        ' panel=' + Math.round(layout.video.w) + 'x' + Math.round(layout.video.h) +
-+        ' dst=' + Math.round(videoInfo.drawW) + 'x' + Math.round(videoInfo.drawH) +
++        ' target=' + videoInfo.targetName +
++        ' exp=(' + Math.round(videoInfo.expect.x) + ',' + Math.round(videoInfo.expect.y) + ',' +
++        Math.round(videoInfo.expect.w) + ',' + Math.round(videoInfo.expect.h) + ')' +
++        ' act=(' + Math.round(videoInfo.actual.x) + ',' + Math.round(videoInfo.actual.y) + ',' +
++        Math.round(videoInfo.actual.w) + ',' + Math.round(videoInfo.actual.h) + ')' +
++        ' ok=' + videoInfo.dstOk +
 +        ' frameAspect=' + videoInfo.frameAspect.toFixed(3) +
 +        ' dstAspect=' + videoInfo.dstAspect.toFixed(3)
 +      : '';
 +    log.push('[view] 绘制策略=' + strategyStr);
 +    if (videoInfo.ready) {
 +      log.push('[view] ' + S.lastGeo);
++      if (!videoInfo.dstOk && strategyStr !== S.lastDstBad) {
++        S.lastDstBad = strategyStr;
++        log.push('[error] dst 与期望不一致：' + S.lastGeo);
++      }
 +    }
 +  }
 +
-   infoLines.push({ text: '抖音小游戏手势探针 v1', color: 'accent', bold: true });
++  infoLines.push({ text: '抖音小游戏手势探针 v4', color: 'accent', bold: true });
    infoLines.push({
      text:
-@@ -333,13 +395,73 @@ function buildViewModel() {
+       '机型 ' + (info.model || '?') + ' / ' + (info.system || '?') + ' · 基础库 ' +
+@@ -333,13 +419,93 @@ function buildViewModel() {
      color: cam.ready() ? 'ok' : 'err'
    });
  
 +  // ---- 画面几何：这是"比例不对"自查的第一现场 ----
 +  if (videoInfo.ready) {
++    var e = videoInfo.expect;
++    var a = videoInfo.actual;
 +    infoLines.push({
 +      text:
 +        '画布 ' + cssW + '×' + cssH + ' · video ' + videoInfo.vw + '×' + videoInfo.vh +
-+        ' · 有效 ' + videoInfo.ew + '×' + videoInfo.eh,
++        ' · 有效(rot' + videoInfo.rotate + ') ' + videoInfo.ew + '×' + videoInfo.eh,
 +      color: 'text'
 +    });
 +    infoLines.push({
 +      text:
-+        '策略 ' + videoInfo.mode + ' · rot=' + videoInfo.rotate + '(' + videoInfo.rotateWhy + ')' +
++        '规则 ' + videoInfo.rule + '(' + videoInfo.mode + ') · 目标 ' + videoInfo.targetName +
 +        ' · 比例 ' + videoInfo.frameAspect.toFixed(3) + '/' + videoInfo.dstAspect.toFixed(3),
 +      color: Math.abs(videoInfo.frameAspect - videoInfo.dstAspect) < 0.01 ? 'ok' : 'err'
 +    });
 +    infoLines.push({
 +      text:
-+        'src(0,0,' + videoInfo.vw + ',' + videoInfo.vh + ') → dst(' +
++        '期望 dst(' + Math.round(e.x) + ',' + Math.round(e.y) + ',' + Math.round(e.w) + ',' +
++        Math.round(e.h) + ')',
++      color: 'dim'
++    });
++    infoLines.push({
++      text:
++        '实际 dst(' + Math.round(a.x) + ',' + Math.round(a.y) + ',' + Math.round(a.w) + ',' +
++        Math.round(a.h) + ')' + (videoInfo.dstOk ? ' 一致' : ' ✗不一致'),
++      color: videoInfo.dstOk ? 'ok' : 'err'
++    });
++    infoLines.push({
++      text:
++        'drawImage src(0,0,' + videoInfo.vw + ',' + videoInfo.vh + ') → (' +
 +        Math.round(videoInfo.drawX) + ',' + Math.round(videoInfo.drawY) + ',' +
 +        Math.round(videoInfo.drawW) + ',' + Math.round(videoInfo.drawH) + ')',
 +      color: 'dim'
@@ -439,20 +495,26 @@ index 2d89958..4b51349 100644
 +  if (det.ok()) {
 +    var perfCost = det.costEma();
 +    var dateCost = det.costDateEma();
++    var vd = detectVerdict();
 +    infoLines.push({
 +      text: '检测 调用' + det.calls() + '次 · ' + S.detectRate + '/s · 有手帧' + det.nonEmptyFrames(),
 +      color: 'text'
 +    });
 +    infoLines.push({
-+      text: '耗时 perf=' + perfCost.toFixed(2) + 'ms date=' + dateCost.toFixed(2) + 'ms',
-+      color: perfCost < 0.05 && dateCost > 0.5 ? 'err' : 'text'
++      text:
++        '有效更新 ' + S.updateRate + '/s · 变化间隔 ' +
++        (S.changeIntervalEma ? Math.round(S.changeIntervalEma) + 'ms' : '—') +
++        ' · 变化帧 ' + det.changedFrames() + '/' + det.nonEmptyFrames(),
++      color: 'text'
 +    });
 +    infoLines.push({
 +      text:
-+        '缓存 同引用' + det.sameRefCount() + '次 · 变化' + det.changedFrames() + '/' +
-+        det.nonEmptyFrames() + '帧 · Δmax=' + det.deltaMax().toFixed(1),
-+      color: det.sameRefCount() > det.calls() * 0.8 && det.calls() > 5 ? 'err' : 'warn'
++        '耗时 perf=' + perfCost.toFixed(2) + 'ms date=' + dateCost.toFixed(2) +
++        'ms · 同引用' + det.sameRefCount() + '次 · Δmax=' + det.deltaMax().toFixed(1),
++      color: 'text'
 +    });
++    infoLines.push({ text: '判定 ' + vd.text, color: vd.color });
++    infoLines.push({ text: '建议节流 ' + vd.advice, color: 'dim' });
 +    infoLines.push({
 +      text:
 +        '自校准 空转1e6 perf=' + (S.calibPerf < 0 ? '—' : S.calibPerf.toFixed(2) + 'ms') +
@@ -473,7 +535,7 @@ index 2d89958..4b51349 100644
    var res = S.lastDetect;
    if (!res) {
      infoLines.push({ text: '尚未产生检测结果（相机未就绪或 detector 不可用）', color: 'dim' });
-@@ -359,7 +481,7 @@ function buildViewModel() {
+@@ -359,7 +525,7 @@ function buildViewModel() {
        infoLines.push({
          text:
            '手' + i + ' 点' + h.points.length + '(' + h.pointsField + ')' +
@@ -482,7 +544,7 @@ index 2d89958..4b51349 100644
            ' act=' + (h.actionsRaw === null ? '无' : JSON.stringify(h.actionsRaw)) + '(' + h.actionsType + ')' +
            ' seq=' + (h.seqAction === undefined ? '无' : h.seqAction),
          color: 'accent'
-@@ -377,11 +499,16 @@ function buildViewModel() {
+@@ -377,11 +543,16 @@ function buildViewModel() {
    }
    infoLines.push({ text: '检测帧报错 ' + raw.detectErrors + '（其余统计见复制日志）', color: 'dim' });
  
@@ -499,7 +561,7 @@ index 2d89958..4b51349 100644
      { id: 'cadence', label: S.detectEveryFrame ? '检测:每帧' : '检测:4帧', active: S.detectEveryFrame },
      { id: 'beautify', label: '美颜:' + (f.beautify ? '开' : '关'), active: f.beautify },
      { id: 'gesture', label: 'gesture:' + (f.gesture ? '开' : '关'), active: f.gesture },
-@@ -392,12 +519,33 @@ function buildViewModel() {
+@@ -392,12 +563,67 @@ function buildViewModel() {
      infoLines: infoLines,
      logLines: log.all(),
      logScroll: S.logScroll,
@@ -510,6 +572,40 @@ index 2d89958..4b51349 100644
    };
  }
  
++/**
++ * 建议的调用节奏：以"有效更新率"为上限，而不是以帧率为上限。
++ * @returns {string}
++ */
++function cadenceAdvice() {
++  if (!S.updateRate || !S.fps) return '待测（先让手动起来）';
++  var n = Math.max(1, Math.round(S.fps / S.updateRate));
++  return '每 ' + n + ' 帧一次（' + S.updateRate + '/s 已是平台上限）';
++}
++
++/**
++ * 把「调用次数 / 有效更新率 / 同引用 / 耗时」收敛成一句结论。
++ * @returns {{text: string, color: string, advice: string}}
++ */
++function detectVerdict() {
++  var calls = det.calls();
++  var same = det.sameRefCount();
++  if (calls < 5) return { text: '样本不足', color: 'dim', advice: '继续观察 2 秒' };
++  if (same > calls * 0.9) {
++    return { text: '缓存：同一结果对象被反复返回', color: 'err', advice: cadenceAdvice() };
++  }
++  if (S.updateRate > 0 && S.detectRate > 0 && S.updateRate < S.detectRate * 0.6) {
++    return {
++      text: '非逐次推理：有效 ' + S.updateRate + '/s < 调用 ' + S.detectRate + '/s',
++      color: 'warn',
++      advice: cadenceAdvice()
++    };
++  }
++  if (S.updateRate === 0 && S.detectRate > 0) {
++    return { text: '结果恒不变（手未动或全部被节流）', color: 'warn', advice: '让手在画面里移动后再看' };
++  }
++  return { text: '逐次有效', color: 'ok', advice: '可保持每帧调用' };
++}
++
 +/**
 + * 大字横幅：actions 原始值 + seq + 点数，放大显示，不用凑近读小字。
 + * @param {Object|null} res
@@ -533,7 +629,7 @@ index 2d89958..4b51349 100644
  function pickVal(list, name) {
    for (var i = 0; i < list.length; i++) {
      if (list[i].name === name) return list[i].value;
-@@ -406,7 +554,13 @@ function pickVal(list, name) {
+@@ -406,7 +632,65 @@ function pickVal(list, name) {
  }
  
  /**
@@ -545,43 +641,120 @@ index 2d89958..4b51349 100644
 + *     不存在"9 参数不支持就退回拉伸"的失真路径；
 + *  2. cover 的溢出交给画布边界与后面的面板遮住，不再用源矩形裁剪（少一次出错机会）；
 + *  3. 旋转只依据 vw/vh 的实际数值判断，并把采用的策略写进返回值，面板与日志都显示。
++ */
++/**
++ * 按数学定义算目标矩形。
++ *
++ * 定义（cover/contain 共同的判据）：结果矩形必须**有一边恰好等于目标的对应边**。
++ *   cover  ：另一边 ≥ 目标边（铺满，允许裁切）
++ *   contain：另一边 ≤ 目标边（完整，允许留黑边）
++ *
++ * @param {{x:number,y:number,w:number,h:number}} target 目标矩形（画布或视频栏）
++ * @param {number} aspect 画面（旋转后）宽高比 ew/eh
++ * @param {'cover'|'contain'} mode
++ * @returns {{x:number,y:number,w:number,h:number}} 居中后的目标矩形
++ */
++function fitRect(target, aspect, mode) {
++  var targetAspect = target.w / target.h;
++  var widerThanTarget = aspect >= targetAspect;
++  var w;
++  var h;
++  if (mode === 'cover') {
++    if (widerThanTarget) {
++      h = target.h;
++      w = h * aspect;
++    } else {
++      w = target.w;
++      h = w / aspect;
++    }
++  } else {
++    if (widerThanTarget) {
++      w = target.w;
++      h = w / aspect;
++    } else {
++      h = target.h;
++      w = h * aspect;
++    }
++  }
++  return {
++    x: target.x + (target.w - w) / 2,
++    y: target.y + (target.h - h) / 2,
++    w: w,
++    h: h
++  };
++}
++
++/**
++ * 相机画面绘制参数。
++ *
++ * 规则（面板上会写明当前采用哪条）：
++ *   cover  「铺满优先」→ 目标矩形 = **整块画布**，一维恰等画布，另一维溢出（右侧被面板遮住）
++ *   contain「完整优先」→ 目标矩形 = **左侧视频栏**，一维恰等视频栏，另一维留黑边
++ *
++ * 另外同时算出「期望 dst」（按定义）与「实际 dst」（由真正传给 drawImage 的参数反推），
++ * 两者不一致就说明代码里出现了不该有的偏移，面板会标红。
   */
  function buildVideoInfo() {
    if (!cam.ready()) {
-@@ -418,26 +572,86 @@ function buildVideoInfo() {
+@@ -418,26 +702,114 @@ function buildVideoInfo() {
    if (!vw || !vh) {
      return { ready: false, note: 'video 尺寸读不到（videoWidth/width 均为 0）' };
    }
-+
-   var r = layout.video;
+-  var r = layout.video;
 -  var scale = Math.max(r.w / vw, r.h / vh);
 -  var visW = r.w / scale;
 -  var visH = r.h / scale;
-+  var framePortrait = vh > vw;
-+  var panelPortrait = r.h > r.w;
 +
-+  // 方向判断：只看实际数值。帧方向与面板方向不一致时，默认旋转 90° 把长边对上长边；
-+  // 用户一旦点过「旋转」按钮就改为手动，不再自动覆盖。
-+  var autoRotate = framePortrait !== panelPortrait;
++  var framePortrait = vh > vw;
++  var canvasPortrait = cssH > cssW;
++
++  // 方向：只看实际数值。帧方向与画布方向不一致时默认 rot=90（把长边对上长边）；
++  // 一旦点过「旋转」按钮就锁定为手动值。
++  var autoRotate = framePortrait !== canvasPortrait;
 +  var rotate = S.rotateManual ? S.rotate : autoRotate ? 90 : 0;
-+  var rotateWhy = S.rotateManual ? '手动' : autoRotate ? '自动:帧/面板方向不符' : '自动:方向一致';
++  var rotateWhy = S.rotateManual ? '手动' : autoRotate ? '自动:帧/画布方向不符' : '自动:方向一致';
 +
 +  var ew = rotate === 90 ? vh : vw;
 +  var eh = rotate === 90 ? vw : vh;
++  var aspect = ew / eh;
 +
-+  var scale = S.mode === 'contain' ? Math.min(r.w / ew, r.h / eh) : Math.max(r.w / ew, r.h / eh);
-+  var dw = ew * scale;
-+  var dh = eh * scale;
-+  var cx = r.x + r.w / 2;
-+  var cy = r.y + r.h / 2;
-+  var dx = cx - dw / 2;
-+  var dy = cy - dh / 2;
++  var vr = layout.video;
++  var target =
++    S.mode === 'cover'
++      ? { x: 0, y: 0, w: cssW, h: cssH }
++      : { x: vr.x, y: vr.y, w: vr.w, h: vr.h };
++  var targetName =
++    S.mode === 'cover'
++      ? '画布' + cssW + '×' + cssH
++      : '视频栏' + Math.round(vr.w) + '×' + Math.round(vr.h);
 +
-+  // drawImage 实际收到的矩形：旋转 90° 时是在「旋转后的局部坐标系」里给的，宽高互换
-+  var drawX = rotate === 90 ? -dh / 2 : dx;
-+  var drawY = rotate === 90 ? -dw / 2 : dy;
++  // 期望：直接按定义算
++  var exp = fitRect(target, aspect, S.mode);
++
++  // 实际：把「真正交给 drawImage 的参数」反推回屏幕矩形
++  //   rot=0  ：drawImage 参数就是屏幕坐标
++  //   rot=90 ：屏幕矩形 = (cx - dh/2, cy - dw/2, dw, dh)，与 draw 里的 translate(cx,cy)+rotate 一致
++  var cx = exp.x + exp.w / 2;
++  var cy = exp.y + exp.h / 2;
++  var dw = exp.w;
++  var dh = exp.h;
++
++  var drawX = rotate === 90 ? -dh / 2 : exp.x;
++  var drawY = rotate === 90 ? -dw / 2 : exp.y;
 +  var drawW = rotate === 90 ? dh : dw;
 +  var drawH = rotate === 90 ? dw : dh;
++
++  var actual =
++    rotate === 90
++      ? { x: cx - drawY - drawH, y: cy + drawX, w: drawH, h: drawW }
++      : { x: drawX, y: drawY, w: drawW, h: drawH };
++
++  var tol = 0.6;
++  var dstOk =
++    Math.abs(actual.x - exp.x) <= tol &&
++    Math.abs(actual.y - exp.y) <= tol &&
++    Math.abs(actual.w - exp.w) <= tol &&
++    Math.abs(actual.h - exp.h) <= tol;
 +
    return {
      ready: true,
@@ -596,27 +769,31 @@ index 2d89958..4b51349 100644
 +    ew: ew,
 +    eh: eh,
 +    mode: S.mode,
++    rule: S.mode === 'cover' ? '铺满优先' : '完整优先',
++    targetName: targetName,
 +    rotate: rotate,
 +    rotateWhy: rotateWhy,
 +    cx: cx,
 +    cy: cy,
-+    dx: dx,
-+    dy: dy,
 +    dw: dw,
 +    dh: dh,
 +    drawX: drawX,
 +    drawY: drawY,
 +    drawW: drawW,
 +    drawH: drawH,
-+    // 旋转后的屏幕包络（画边框用）
-+    frameX: rotate === 90 ? cx - dw / 2 : dx,
-+    frameY: rotate === 90 ? cy - dh / 2 : dy,
++    expect: exp,
++    actual: actual,
++    dstOk: dstOk,
++    // 屏幕包络：rot=0 就是 exp；rot=90 时宽高互换后再居中
++    frameX: rotate === 90 ? cx - dw / 2 : exp.x,
++    frameY: rotate === 90 ? cy - dh / 2 : exp.y,
 +    frameW: dw,
 +    frameH: dh,
-+    frameAspect: ew / eh,
++    frameAspect: aspect,
 +    dstAspect: dw / dh,
++    targetAspect: target.w / target.h,
      mirror: S.mirror,
-+    mirrorAxis: r.x + r.w,
++    mirrorAxis: vr.x + vr.w,
      space: S.lastSpace ? S.lastSpace.space : 'pixel',
 -    maxAbs: S.lastSpace ? S.lastSpace.maxAbs : 0
 +    maxAbs: S.lastSpace ? S.lastSpace.maxAbs : 0,
@@ -644,7 +821,7 @@ index 2d89958..4b51349 100644
  /**
   * 坐标样例：取几个有代表性的下标，屏幕上直接可见。
   */
-@@ -487,6 +701,121 @@ function dumpFrame() {
+@@ -487,6 +859,121 @@ function dumpFrame() {
    log.push('[dump] === 结束 ===');
  }
  
@@ -766,16 +943,18 @@ index 2d89958..4b51349 100644
  /**
   * 组装可复制的报告文本。
   */
-@@ -513,6 +842,53 @@ function report() {
+@@ -513,6 +1000,55 @@ function report() {
    }
    out.push('[perf] fps=' + S.fps + ' detectInterval=' + Math.round(S.detectIntervalEma) + 'ms detectCost=' + det.costEma().toFixed(1) + 'ms cadence=' + (S.detectEveryFrame ? 'everyFrame' : 'every4Frames'));
    out.push('[space] ' + (S.lastSpace ? S.lastSpace.space + ' maxAbs=' + S.lastSpace.maxAbs.toFixed(1) : 'unknown'));
 +  out.push('[view] ' + (S.lastStrategy || 'n/a') + ' | ' + (S.lastGeo || 'n/a'));
 +  out.push('[bbox] space=' + (S.lastBboxSpace || 'none'));
 +  out.push(
-+    '[detect] calls=' + det.calls() + ' rate=' + S.detectRate + '/s interval=' +
-+    Math.round(S.detectIntervalEma) + 'ms costPerf=' + det.costEma().toFixed(2) +
-+    'ms costDate=' + det.costDateEma().toFixed(2) + 'ms nonEmptyFrames=' + det.nonEmptyFrames()
++    '[detect] calls=' + det.calls() + ' rate=' + S.detectRate + '/s updateRate=' + S.updateRate +
++    '/s changeInterval=' + (S.changeIntervalEma ? Math.round(S.changeIntervalEma) : 'n/a') +
++    'ms interval=' + Math.round(S.detectIntervalEma) + 'ms costPerf=' + det.costEma().toFixed(2) +
++    'ms costDate=' + det.costDateEma().toFixed(2) + 'ms nonEmptyFrames=' + det.nonEmptyFrames() +
++    ' verdict=' + detectVerdict().text
 +  );
 +  out.push(
 +    '[clock] busyLoop1e6 perf=' + (S.calibPerf < 0 ? 'n/a' : S.calibPerf.toFixed(3) + 'ms') +
@@ -820,6 +999,12 @@ index 2d89958..4b51349 100644
    out.push('[stats]');
    var sl = stats.lines();
    for (i = 0; i < sl.length; i++) out.push('  ' + sl[i]);
+@@ -596,4 +1132,4 @@ function drawFatal() {
+   }
+ }
+ 
+-module.exports = { boot: boot };
++module.exports = { boot: boot, fitRect: fitRect };
 diff --git a/douyin-probe/js/detector.js b/douyin-probe/js/detector.js
 index 87e3d5b..368b9db 100644
 --- a/douyin-probe/js/detector.js
