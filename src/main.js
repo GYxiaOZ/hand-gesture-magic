@@ -33,6 +33,13 @@ const guideTitle = document.getElementById('guideTitle');
 const guideDesc = document.getElementById('guideDesc');
 const guideDots = document.getElementById('guideDots');
 
+/** 剑指引导文案随方案切换（默认 strict；?sword=middle|v 时口径同步改，避免教错姿势） */
+const SWORD_GUIDE = {
+  strict: '只伸食指，中指 / 无名指 / 小指全部收起，保持 0.2 秒。飞弹自动锁定最近的敌人。嫌麻烦也可以直接按数字键 1。',
+  middle: '伸出食指、中指自然弯曲即可（无名指 / 小指随意），保持 0.2 秒。飞弹自动锁定最近的敌人。也可以按数字键 1。',
+  v: '食指与中指一起伸出（V 字），无名指 / 小指收起，保持 0.2 秒。飞弹自动锁定最近的敌人。也可以按数字键 1。'
+};
+
 /** 引导卡内容（设计稿 4.5：三步，每步 3s，可跳过） */
 const GUIDE_CARDS = [
   {
@@ -41,7 +48,7 @@ const GUIDE_CARDS = [
   },
   {
     title: '食指伸出 → 奥术飞弹',
-    desc: '只伸食指，保持 0.2 秒。飞弹自动锁定最近的敌人。嫌麻烦也可以直接按数字键 1。'
+    desc: SWORD_GUIDE[CONFIG.gesture.swordMode] || SWORD_GUIDE.strict
   },
   {
     title: '握拳 → 烈焰冲击',
@@ -67,6 +74,8 @@ let keyboard = null;
 
 /** @type {'camera'|'keyboard'|'sim'} 当前输入模式 */
 let mode = 'keyboard';
+/** 输入降级说明：摄像头/识别组件失败原因，HUD 底部常驻显示 */
+let inputNote = '';
 let lastFrame = null;
 let lastDetectAt = 0;
 let lastCastGlobal = -1e9;
@@ -138,17 +147,21 @@ async function prepareInput() {
     await camera.start();
   } catch (err) {
     mode = 'keyboard';
-    hud.toast(camera.error || '摄像头不可用，已切换键盘模式');
+    inputNote = camera.error || '摄像头不可用';
+    hud.setLoading(inputNote);
+    hud.toast(`${inputNote}（已切键盘模式：1 / 2 / 3 / Q 可用）`);
     return;
   }
   try {
     tracker = await createTracker((text) => hud.setLoading(text));
     mode = 'camera';
+    inputNote = '';
     hud.setLoading(`识别组件就绪（${tracker.delegate}）`);
   } catch (err) {
     console.error('[main] 识别组件加载失败', err);
     mode = 'keyboard';
-    hud.toast('识别组件加载失败，可用键盘 1/2/3 游玩');
+    inputNote = '识别组件加载失败';
+    hud.toast('识别组件加载失败，已切键盘模式（1 / 2 / 3 / Q）');
   }
 }
 
@@ -392,7 +405,8 @@ function frame(now) {
     renderMs,
     detectMs,
     intervalMs: detectInterval,
-    stats: gesture.stats
+    stats: gesture.stats,
+    note: inputNote
   });
 }
 
@@ -428,6 +442,9 @@ window.__handMagic = {
     },
     starfallCd: +G.cooldowns.starfall.toFixed(2),
     recovery: +G.recoveryLeft.toFixed(2),
+    swordMode: CONFIG.gesture.swordMode,
+    inputNote,
+    signal: { ...gesture.state.signal },
     video: camera.video ? {
       w: camera.video.videoWidth,
       h: camera.video.videoHeight,

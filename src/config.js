@@ -4,6 +4,7 @@
  *
  * URL 覆盖示例（启动时浅合并，现场调参不用改文件）：
  *   ?debug=1&hold=120&spawn=2&simhand=1&keyonly=1
+ *   ?sword=middle  → 剑指改用「食指伸 + 中指屈」方案（默认 strict）
  */
 
 const params = typeof location !== 'undefined'
@@ -29,6 +30,23 @@ function num(key, def) {
  */
 function flag(key) {
   return params.has(key);
+}
+
+/** 剑指判定的三档合法取值（顺序即推荐程度）。 */
+export const SWORD_MODES = ['strict', 'middle', 'v'];
+
+/** 现场手滑写法 → 合法档位（只做别名，不做模糊匹配）。 */
+const SWORD_ALIAS = { loose: 'middle', index: 'strict', vhand: 'v' };
+
+/**
+ * 解析剑指方案：只允许 SWORD_MODES 里的值，非法值静默回落 strict。
+ * 例：?sword=middle / ?sword=v / ?sword=strict
+ * @returns {'strict'|'middle'|'v'}
+ */
+function readSwordMode() {
+  const raw = (params.get('sword') || '').trim().toLowerCase();
+  const mode = SWORD_ALIAS[raw] || raw;
+  return SWORD_MODES.includes(mode) ? mode : 'strict';
 }
 
 export const CONFIG = {
@@ -64,9 +82,33 @@ export const CONFIG = {
     voteWindow: 5,                     // 最近 5 次分类多数投票
     extendHi: 1.25,                    // 伸展比 ≥ 该值 → 伸展
     extendLo: 1.05,                    // 伸展比 ≤ 该值 → 弯曲（中间为不确定）
+    /**
+     * 剑指判定方案（本项目唯一开关，也可用 ?sword= 覆盖，默认 strict 保持现状）：
+     * - 'strict'：食指伸 + 中指/无名指/小指全屈。区分度最高；食指单独伸出时只要有一根手指
+     *   在低帧率下被判成伸展就掉进 none，是三者里最容易漏识别的一档。
+     * - 'middle'：食指伸 + 中指屈，不要求无名指/小指。漏识别明显减少；代价是「张掌收拢中」
+     *   的过渡帧更容易被判成剑指，剑指与张掌的边界只剩「中指是否屈」这一条。
+     * - 'v'：食指+中指伸（V 字）+ 无名指/小指屈。两指一起伸比单指抗抖动，实测通常更稳；
+     *   代价是玩家要改姿势，且与张掌的区分完全落在无名指/小指（张掌要求 ≥3 指伸，不会与 V 冲突）。
+     * 三档只改剑指的成立条件；握拳、张掌、双手星陨的判定完全不变。
+     */
+    swordMode: readSwordMode(),
     minPalmSize: 0.08,                 // 手太远 → 不可信
     maxPalmSize: 0.55,                 // 手太近 → 不可信
     minQuality: 0.6,
+    /**
+     * 真机引导与降级（只影响提示文案与质量门槛，不动玩法数值）。
+     * 无手 / 手太远太近 / 质量长期偏低都会被 gesture 汇总成 signal.hint，
+     * HUD 只负责把 hint 渲染成文案；阈值全部在这里调。
+     */
+    coach: {
+      noHandMs: num('coachNoHand', 1500),   // 连续无手多久 → 提示「把手放进画面」
+      keyboardMs: num('coachKb', 8000),     // 连续无手多久 → 明确提示键盘兜底（1/2/3/Q）
+      lowQualityMs: num('coachLq', 2500),   // 质量低于 minQuality 累计多久 → 提示光线/姿态
+      fallbackMs: num('qfallback', 4000),   // 连续低质量多久 → 放宽施法质量门槛
+      fallbackMin: num('qfallbackMin', 0.4),// 放宽后的施法质量门槛
+      recoverMs: 1500                       // 质量回到 minQuality 以上多久 → 取消放宽
+    },
     retriggerGuardMs: 400,             // 施法后同手势须离开再回的间隔
     globalCastGapMs: num('gap', 150),  // 任意两次施法的最小间隔
     trailHoldMs: 500,                  // 手丢失后保持上次手势显示的时长

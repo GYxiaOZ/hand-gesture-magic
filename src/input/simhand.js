@@ -21,7 +21,8 @@ const CUR_ANGLES = [55, 130, 205].map((d) => (d * Math.PI) / 180);
 /**
  * 生成一只合成手的 21 个归一化关键点。
  * @param {Object} opt
- * @param {'sword'|'fist'|'palm'|'v'} [opt.gesture] 目标姿态；'v' = 食指+中指（应被判为无手势）
+ * @param {'sword'|'fist'|'palm'|'v'|'loose'} [opt.gesture] 目标姿态；
+ *   'v' = 食指+中指（验证 ?sword=v）；'loose' = 食指伸+中指屈+无名小指伸（验证 ?sword=middle）
  * @param {number} [opt.cx] 掌心归一化 x
  * @param {number} [opt.cy] 掌心归一化 y
  * @param {number} [opt.roll] 手部旋转（弧度）
@@ -35,7 +36,9 @@ export function makeHandLandmarks(opt = {}) {
     sword: [1, 0, 0, 0],
     fist: [0, 0, 0, 0],
     palm: [1, 1, 1, 1],
-    v: [1, 1, 0, 0]
+    v: [1, 1, 0, 0],
+    // 食指伸 + 中指屈 + 无名指/小指伸：strict 下应为 none，middle 下应为 sword（用来对比三档方案）
+    loose: [1, 0, 1, 1]
   }[gesture] || [0, 0, 0, 0];
 
   const pts = new Array(21);
@@ -210,7 +213,8 @@ export function createSimHand(opt = {}) {
   }
 
   const switchMs = opt.switchMs ?? 2400;
-  const seq = ['sword', 'v', 'fist', 'v', 'palm', 'v'];
+  // 'v' 与 'loose' 是两档替代方案的样本：strict 下都判 none，?sword=v / ?sword=middle 下应变为 sword
+  const seq = ['sword', 'v', 'fist', 'loose', 'palm', 'v'];
   let lastIdx = -1;
 
   return {
