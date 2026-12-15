@@ -26,7 +26,8 @@ import { CONFIG } from '../config.js';
  * @property {number} kills 击杀数
  * @property {number} elapsed 本局已进行时长（秒，不含暂停与引导）
  * @property {Enemy[]} enemies 场上敌人
- * @property {{sword:number,fist:number,palm:number}} cooldowns 各法术剩余冷却（秒）
+ * @property {{sword:number,fist:number,palm:number,starfall:number}} cooldowns 各法术剩余冷却（秒）
+ * @property {number} recoveryLeft 后摇剩余时长（秒），>0 时禁止任何施法
  * @property {number} frozenLeft 冻结剩余时长（秒）
  * @property {{spawnTimer:number,nextId:number}} rng 生成计时与 id 递增
  * @property {{kills:number,seconds:number}} result 结算快照
@@ -47,7 +48,8 @@ export function createState() {
     kills: 0,
     elapsed: 0,
     enemies: [],
-    cooldowns: { sword: 0, fist: 0, palm: 0 },
+    cooldowns: { sword: 0, fist: 0, palm: 0, starfall: 0 },
+    recoveryLeft: 0,
     frozenLeft: 0,
     rng: { spawnTimer: CONFIG.enemy.firstSpawnDelayMs / 1000, nextId: 1 },
     result: { kills: 0, seconds: 0 },
@@ -69,6 +71,8 @@ export function resetState(G) {
   G.cooldowns.sword = 0;
   G.cooldowns.fist = 0;
   G.cooldowns.palm = 0;
+  G.cooldowns.starfall = 0;
+  G.recoveryLeft = 0;
   G.frozenLeft = 0;
   G.rng.spawnTimer = CONFIG.enemy.firstSpawnDelayMs / 1000;
   G.rng.nextId = 1;

@@ -26,8 +26,10 @@ export function createHud() {
     result: document.getElementById('result'),
     rKills: document.getElementById('rKills'),
     rTime: document.getElementById('rTime'),
+    chargeBar: document.getElementById('chargeBar'),
     slots: {}
   };
+  const chargeFill = el.chargeBar.querySelector('i');
 
   document.querySelectorAll('.slot').forEach((node) => {
     const type = node.dataset.spell;
@@ -46,13 +48,14 @@ export function createHud() {
 
   const cache = {
     hp: -1, kills: -1, time: '', status: '', dbg: '', dbgAt: 0,
-    cd: { sword: -1, fist: -1, palm: -1 },
-    ready: { sword: null, fist: null, palm: null },
-    hurt: null
+    cd: { sword: -1, fist: -1, palm: -1, starfall: -1 },
+    ready: { sword: null, fist: null, palm: null, starfall: null },
+    hurt: null, chargeOn: null, chargePct: -1, sfDisabled: null
   };
 
   /**
    * 依据手势与冷却组装底部状态文案。
+   * 双手状态优先于单手（与判定顺序一致）。
    * @param {import('../input/gesture.js').GestureState} gs
    * @param {import('../game/state.js').GameState} G
    * @param {string} mode 输入模式
@@ -61,19 +64,39 @@ export function createHud() {
    */
   function statusOf(gs, G, mode, now) {
     if (mode === 'keyboard') {
-      return { text: '键盘模式 · 1 / 2 / 3 施法', progress: 0 };
+      return { text: '键盘模式 · 1 / 2 / 3 施法，Q 星陨', progress: 0 };
     }
+
+    // 双手：蓄力 / 冻结（合十确认与悬停）
+    if (gs.two.state === 'charge') {
+      return { text: `✷ 星陨 · 蓄力 ${(gs.two.progress * 100).toFixed(0)}%`, progress: gs.two.progress };
+    }
+    if (gs.two.frozen) {
+      const d = gs.two.distRatio;
+      const hint = d > CONFIG.twoHand.enterDist ? '两手再靠近一点' : '保持住…';
+      return { text: `✷ 星陨 · ${hint}`, progress: gs.two.progress };
+    }
+
     const handAlive = now - gs.lastSeenAt < CONFIG.gesture.trailHoldMs;
     if (!handAlive) return { text: '把手放进画面', progress: 0 };
-    if (gs.name === 'none') return { text: '识别中…（掌心朝向摄像头）', progress: 0 };
+
+    // 双手都在但距离不够：给出"靠近"提示（真机最常见卡点）
+    if (gs.handCount === 2 && gs.two.bothPalm && gs.two.distRatio > CONFIG.twoHand.freezeDist && gs.two.distRatio <= 4.5) {
+      return { text: '✷ 两手再靠近一点 → 星陨', progress: 0 };
+    }
+
+    if (gs.name === 'none') {
+      return { text: gs.handCount === 1 ? '识别中…（还需要另一只手放星陨）' : '识别中…（掌心朝向摄像头）', progress: 0 };
+    }
 
     const meta = SPELL_META[gs.name];
     const cd = G.cooldowns[gs.name];
-    if (cd > 0) return { text: `${meta.glyph} ${meta.name} · 冷却 ${cd.toFixed(1)}s`, progress: 1 };
+    const tail = gs.handCount === 1 && G.cooldowns.starfall <= 0 ? '｜双手合十放星陨' : '';
+    if (cd > 0) return { text: `${meta.glyph} ${meta.name} · 冷却 ${cd.toFixed(1)}s${tail}`, progress: 1 };
     if (gs.heldMs < CONFIG.gesture.holdMs) {
-      return { text: `${meta.glyph} ${meta.name} · 保持一下…`, progress: gs.progress };
+      return { text: `${meta.glyph} ${meta.name} · 保持一下…${tail}`, progress: gs.progress };
     }
-    return { text: `${meta.glyph} ${meta.name} · 就绪`, progress: 1 };
+    return { text: `${meta.glyph} ${meta.name} · 就绪${tail}`, progress: 1 };
   }
 
   return {
@@ -147,7 +170,7 @@ export function createHud() {
       // 法术槽冷却环
       for (const type of Object.keys(el.slots)) {
         const total = CONFIG.spell[type].cd;
-        const cd = G.cooldowns[type];
+        const cd = G.cooldowns[type] ?? 0;
         const ratio = Math.round((cd / total) * 60) / 60; // 量化，避免每帧写样式
         if (ratio !== cache.cd[type]) {
           cache.cd[type] = ratio;
@@ -160,8 +183,32 @@ export function createHud() {
           el.slots[type].node.classList.toggle('ready', ready);
           el.slots[type].node.classList.toggle('cooling', !ready);
         }
-        const active = gs.name === type && gs.phase === 'casting';
+        const active = (gs.name === type && gs.phase === 'casting') ||
+          (type === 'starfall' && gs.two.state === 'charge');
         el.slots[type].node.classList.toggle('active', active);
+      }
+
+      // 星陨格：未满足「双手都在且掌心够近」时置灰（键盘模式始终可用 Q）
+      const twoReady = gs.two.state === 'charge' ||
+        (gs.two.bothPalm && gs.two.distRatio > 0 && gs.two.distRatio <= CONFIG.twoHand.freezeDist);
+      const sfDisabled = info.mode !== 'keyboard' && !twoReady;
+      if (sfDisabled !== cache.sfDisabled) {
+        cache.sfDisabled = sfDisabled;
+        el.slots.starfall.node.classList.toggle('disabled', sfDisabled);
+      }
+
+      // 星陨蓄力条（0.9s，玩家唯一能判断"还要憋多久"的依据）
+      const chargeOn = gs.two.state === 'charge';
+      if (chargeOn !== cache.chargeOn) {
+        cache.chargeOn = chargeOn;
+        el.chargeBar.classList.toggle('on', chargeOn);
+      }
+      if (chargeOn) {
+        const pct = Math.round(gs.two.progress * 100);
+        if (pct !== cache.chargePct) {
+          cache.chargePct = pct;
+          chargeFill.style.width = `${pct}%`;
+        }
       }
 
       // 底部状态
@@ -186,13 +233,15 @@ export function createHud() {
         const swordTotal = s.raw.sword + s.raw.palm;
         const flipRate = swordTotal > 0 ? ((s.flips / swordTotal) * 100).toFixed(0) : '0';
         const dbg = [
-          `fps ${info.fps.toFixed(0)}  render ${info.renderMs.toFixed(1)}ms  detect ${info.detectMs.toFixed(1)}ms`,
-          `手势 ${gs.name} (raw ${gs.rawName})  held ${gs.heldMs.toFixed(0)}ms  prog ${gs.progress.toFixed(2)}  phase ${gs.phase}`,
+          `fps ${info.fps.toFixed(0)}  render ${info.renderMs.toFixed(1)}ms  detect ${info.detectMs.toFixed(1)}ms  ${info.intervalMs ?? '-'}ms/帧`,
+          `手数 ${gs.handCount}  主手 ${gs.primaryIndex}  手势 ${gs.name} (raw ${gs.rawName})  held ${gs.heldMs.toFixed(0)}ms  prog ${gs.progress.toFixed(2)}`,
           `quality ${gs.quality.toFixed(2)}  palmW ${gs.palmW.toFixed(3)}  敌人 ${G.enemies.length}`,
-          `冷却 ${G.cooldowns.sword.toFixed(2)} / ${G.cooldowns.fist.toFixed(2)} / ${G.cooldowns.palm.toFixed(2)}`,
-          `统计 帧 ${s.frames}  none ${nonePct}%  歧义 ${s.ambiguous}  丢帧 ${s.droppedSize}  多手 ${s.multiHand}`,
-          `触发 sword ${s.fired.sword} fist ${s.fired.fist} palm ${s.fired.palm}  被闸门拦 ${s.holdBlocked}`,
-          `剑指↔张掌翻转 ${s.flips} (占比 ${flipRate}%)  ← 判断剑指方案的关键指标`
+          `双手 ${gs.two.state}  掌距 ${gs.two.distRatio.toFixed(2)}×S (1.8/2.2/2.4)  掌对齐 ${gs.two.aligned ? 'Y' : 'N'}  冻结 ${gs.two.frozen ? 'Y' : 'N'}`,
+          `冷却 剑${G.cooldowns.sword.toFixed(2)} 拳${G.cooldowns.fist.toFixed(2)} 掌${G.cooldowns.palm.toFixed(2)} 陨${G.cooldowns.starfall.toFixed(2)} 后摇${(G.recoveryLeft ?? 0).toFixed(2)}`,
+          `统计 帧 ${s.frames}  none ${nonePct}%  歧义 ${s.ambiguous}  丢帧 ${s.droppedSize}  双手帧 ${s.twoFrames}`,
+          `触发 剑${s.fired.sword} 拳${s.fired.fist} 掌${s.fired.palm} 陨${s.fired.starfall}  闸门拦 ${s.holdBlocked}`,
+          `双手 确认 ${s.twoConfirm}  蓄力 ${s.twoCharge}  释放 ${s.twoRelease}  中断 ${s.twoCancel.lost}/${s.twoCancel.separated}/${s.twoCancel.pose} (丢手/分开/换姿)  暂停 ${s.twoPauseMs.toFixed(0)}ms`,
+          `冻结帧 ${s.freezeFrames}  剑指↔张掌翻转 ${s.flips} (${flipRate}%)`
         ].join('\n');
         if (dbg !== cache.dbg) {
           cache.dbg = dbg;
@@ -216,6 +265,9 @@ export function createHud() {
       cache.time = '';
       cache.status = '';
       cache.dbg = '';
+      cache.chargeOn = null;
+      cache.chargePct = -1;
+      cache.sfDisabled = null;
       for (const k of Object.keys(cache.cd)) cache.cd[k] = -1;
       for (const k of Object.keys(cache.ready)) cache.ready[k] = null;
     }

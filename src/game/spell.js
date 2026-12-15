@@ -10,12 +10,12 @@ import { damageEnemy, knockback } from './enemy.js';
 /**
  * @typedef {Object} CastResult
  * @property {boolean} ok 是否成功施法
- * @property {'ok'|'phase'|'cooldown'} reason 失败原因：相位不对 / 冷却中
+ * @property {'ok'|'phase'|'cooldown'|'recovery'} reason 失败原因：相位不对 / 冷却中 / 后摇中
  * @property {number} [hit] 命中敌人数
  */
 
 /**
- * 冷却递减。
+ * 冷却与后摇递减。
  * @param {import('./state.js').GameState} G
  * @param {number} dt 帧间隔（秒）
  */
@@ -23,18 +23,21 @@ export function tickCooldowns(G, dt) {
   for (const k of Object.keys(G.cooldowns)) {
     if (G.cooldowns[k] > 0) G.cooldowns[k] = Math.max(0, G.cooldowns[k] - dt);
   }
+  if (G.recoveryLeft > 0) G.recoveryLeft = Math.max(0, G.recoveryLeft - dt);
 }
 
 /**
  * 施放法术。
  * @param {import('./state.js').GameState} G 全局状态
- * @param {{type:'sword'|'fist'|'palm', origin:{x:number,y:number}, source:'gesture'|'keyboard'}} intent 施法意图
+ * @param {{type:'sword'|'fist'|'palm'|'starfall', origin:{x:number,y:number}, source:'gesture'|'keyboard'}} intent 施法意图
  * @param {number} now performance.now()
  * @param {import('../render/fx.js').Fx} fx 特效系统
  * @returns {CastResult}
  */
 export function cast(G, intent, now, fx) {
   if (G.phase !== 'playing' || G.guide) return { ok: false, reason: 'phase' };
+  // 后摇：任何法术都不可施放（星陨 0.25s）
+  if (G.recoveryLeft > 0) return { ok: false, reason: 'recovery' };
 
   const type = intent.type;
   const conf = CONFIG.spell[type];
@@ -45,7 +48,22 @@ export function cast(G, intent, now, fx) {
   const color = SPELL_META[type].color;
   const origin = intent.origin;
 
-  // 掌心法阵：三个法术都有手部动效
+  // 星陨：全场 45 伤 + 200px 向外击退，释放后进入 0.25s 后摇
+  if (type === 'starfall') {
+    const all = [...G.enemies];
+    for (const e of all) {
+      knockback(e, origin, conf.knock, conf.knockTime);
+      const killed = damageEnemy(G, e, conf.dmg);
+      fx.floatText({ x: e.x, y: e.y }, `-${conf.dmg}`, color);
+      fx.sparks({ x: e.x, y: e.y }, color, 16);
+      if (killed) fx.killBurst({ x: e.x, y: e.y }, color);
+    }
+    fx.starfall(origin);
+    G.recoveryLeft = conf.recoveryMs / 1000;
+    return { ok: true, reason: 'ok', hit: all.length };
+  }
+
+  // 掌心法阵：三个单手术法都有手部动效
   fx.handRune(origin, color);
 
   if (type === 'sword') {

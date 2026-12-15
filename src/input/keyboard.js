@@ -5,12 +5,12 @@ import { CONFIG } from '../config.js';
  * 识别不可用时也必须能完整打完一局（设计稿兜底原则）。
  */
 
-/** 键位 → 法术类型 */
-const KEY_MAP = { 1: 'sword', 2: 'fist', 3: 'palm' };
+/** 键位 → 法术类型（Q 为双手星陨的兜底键） */
+const KEY_MAP = { 1: 'sword', 2: 'fist', 3: 'palm', q: 'starfall' };
 
 /**
  * @typedef {Object} CastIntent
- * @property {'sword'|'fist'|'palm'} type 法术类型
+ * @property {'sword'|'fist'|'palm'|'starfall'} type 法术类型
  * @property {{x:number,y:number}} origin 施法原点（逻辑坐标）
  * @property {'gesture'|'keyboard'} source 输入来源
  * @property {number} t 触发时刻 performance.now()
@@ -30,7 +30,7 @@ export function createKeyboard({ onCast, onRestart, isPlaying = () => true }) {
 
   function onKeyDown(e) {
     if (e.repeat) return;
-    const type = KEY_MAP[e.key];
+    const type = KEY_MAP[String(e.key).toLowerCase()];
     if (type) {
       e.preventDefault();
       onCast({ type, origin: anchor(), source: 'keyboard', t: performance.now() });

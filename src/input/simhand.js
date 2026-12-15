@@ -88,16 +88,129 @@ export function makeHandLandmarks(opt = {}) {
 }
 
 /**
- * 创建一个「虚拟摄像头」：按节奏轮流摆出三种手势，供无摄像头环境验证。
- * @param {{switchMs?:number, noise?:number}} [opt]
- * @returns {{detect:(now:number)=>({id:number,landmarks:Array<{x:number,y:number,z:number}>,score:number,handCount:number,detectMs:number}|null), current:()=>string}}
+ * 双手术法验证时间轴（秒）：远 → 靠近 → 合十保持（确认 0.4 + 蓄力 0.9 → 释放）→ 分开
+ * → 单手拳 → 单手掌 → 2.0×S 悬停（测冻结不触发）→ 合十后丢一只手（测中断）→ 空场。
+ * 一圈约 13.3s，星陨冷却 8s，下一圈必然已冷却完毕。
+ */
+const TWO_SEGMENTS = [
+  { dur: 2.0, mode: 'far' },
+  { dur: 0.7, mode: 'approach' },
+  { dur: 2.2, mode: 'hold' },
+  { dur: 0.9, mode: 'separate' },
+  { dur: 1.8, mode: 'single-fist' },
+  { dur: 1.3, mode: 'single-palm' },
+  { dur: 1.6, mode: 'hover' },
+  { dur: 1.8, mode: 'lost' },
+  { dur: 1.0, mode: 'none' }
+];
+
+/**
+ * 创建一个「虚拟摄像头」：单手模式按节奏轮流摆出三种手势；双手模式按时间轴摆合十流程。
+ * @param {{switchMs?:number, noise?:number, twoHand?:boolean}} [opt]
+ * @returns {{detect:(now:number)=>Object|null, current:()=>string}}
  */
 export function createSimHand(opt = {}) {
-  const switchMs = opt.switchMs ?? 2400;
   const noise = opt.noise ?? 0.004;
-  const seq = ['sword', 'v', 'fist', 'v', 'palm', 'v'];
   let id = 0;
   const t0 = performance.now();
+  let lastTag = '';
+
+  if (opt.twoHand) {
+    const aspect = 16 / 9;
+    const scale = 0.9;
+    const cycle = TWO_SEGMENTS.reduce((sum, s) => sum + s.dur, 0);
+
+    /**
+     * 按「两掌距离 = ratio × S」摆出双手。
+     * @param {number} ratio 两掌距离 / S
+     * @param {string[]} gestures 两只手的姿态（左、右）
+     * @param {number} dropAfter 丢掉右手的时间（秒），<=0 表示不丢
+     * @param {number} local 段内已过时间（秒）
+     * @returns {Array<Array<{x:number,y:number,z:number}>>}
+     */
+    const twoHands = (ratio, gestures, dropAfter, local) => {
+      const sample = makeHandLandmarks({ gesture: 'palm', cx: 0, cy: 0, scale });
+      const isoA = { x: sample[0].x * aspect, y: sample[0].y };
+      const isoB = { x: sample[9].x * aspect, y: sample[9].y };
+      const S = Math.hypot(isoA.x - isoB.x, isoA.y - isoB.y);
+      const dx = (ratio * S) / aspect;
+      const hands = [
+        makeHandLandmarks({ gesture: gestures[0], cx: 0.5 - dx / 2, cy: 0.45, scale, noise }),
+        makeHandLandmarks({ gesture: gestures[1], cx: 0.5 + dx / 2, cy: 0.45, scale, noise })
+      ];
+      if (dropAfter > 0 && local >= dropAfter) hands.pop();
+      return hands;
+    };
+
+    return {
+      detect(now) {
+        const t = ((now - t0) / 1000) % cycle;
+        let acc = 0;
+        let seg = TWO_SEGMENTS[0];
+        let local = 0;
+        for (const s of TWO_SEGMENTS) {
+          if (t < acc + s.dur) {
+            seg = s;
+            local = t - acc;
+            break;
+          }
+          acc += s.dur;
+        }
+        const p = local / seg.dur;
+
+        let hands = [];
+        switch (seg.mode) {
+          case 'far':
+            hands = twoHands(3.2, ['palm', 'palm']);
+            break;
+          case 'approach':
+            hands = twoHands(3.2 + (1.55 - 3.2) * p, ['palm', 'palm']);
+            break;
+          case 'hold':
+            hands = twoHands(1.55, ['palm', 'palm']);
+            break;
+          case 'separate':
+            hands = twoHands(1.55 + (3.4 - 1.55) * p, ['palm', 'palm']);
+            break;
+          case 'hover':
+            // 实测比例约为标称的 0.93 倍，取 2.05 让它落在 1.8~2.2 的悬停带里
+            hands = twoHands(2.05, ['palm', 'palm']);
+            break;
+          case 'lost':
+            hands = twoHands(1.55, ['palm', 'palm'], 0.9, local);
+            break;
+          case 'single-fist':
+            hands = [makeHandLandmarks({ gesture: 'fist', cx: 0.5, cy: 0.45, scale, noise })];
+            break;
+          case 'single-palm':
+            hands = [makeHandLandmarks({ gesture: 'palm', cx: 0.5, cy: 0.45, scale, noise })];
+            break;
+          default:
+            hands = [];
+        }
+
+        const tag = `${seg.mode}`;
+        if (tag !== lastTag) {
+          lastTag = tag;
+          console.info(`[simtwo] 段：${tag}`);
+        }
+        if (hands.length === 0) return null;
+
+        // 与 tracker 一致：按「镜像后的屏幕 x」排序，保证槽位语义相同
+        const list = hands.map((landmarks, i) => ({
+          landmarks,
+          score: 0.95,
+          label: i === 0 ? 'Left' : 'Right'
+        }));
+        list.sort((m, n) => (1 - n.landmarks[9].x) - (1 - m.landmarks[9].x));
+        return { id: ++id, hands: list, handCount: list.length, aspect, detectMs: 2.1 };
+      },
+      current: () => lastTag
+    };
+  }
+
+  const switchMs = opt.switchMs ?? 2400;
+  const seq = ['sword', 'v', 'fist', 'v', 'palm', 'v'];
   let lastIdx = -1;
 
   return {
@@ -110,15 +223,19 @@ export function createSimHand(opt = {}) {
       const phase = (now - t0) / 1000;
       return {
         id: ++id,
-        landmarks: makeHandLandmarks({
-          gesture: seq[step],
-          cx: 0.5 + Math.cos(phase * 0.9) * 0.13,
-          cy: 0.52 + Math.sin(phase * 0.75) * 0.1,
-          roll: Math.sin(phase * 0.5) * 0.22,
-          noise
-        }),
-        score: 0.95,
+        hands: [{
+          landmarks: makeHandLandmarks({
+            gesture: seq[step],
+            cx: 0.5 + Math.cos(phase * 0.9) * 0.13,
+            cy: 0.52 + Math.sin(phase * 0.75) * 0.1,
+            roll: Math.sin(phase * 0.5) * 0.22,
+            noise
+          }),
+          score: 0.95,
+          label: 'Right'
+        }],
         handCount: 1,
+        aspect: 16 / 9,
         detectMs: 1.2
       };
     },

@@ -12,6 +12,7 @@
     --violet: #c39bff;
     --orange: #ff9a3d;
     --ice: #7fe3ff;
+    --gold: #ffd66b;
     --danger: #ff5470;
     --panel: rgba(10, 14, 24, 0.72);
   }
@@ -88,6 +89,9 @@
   .slot[data-spell="sword"] { --tone: var(--violet); }
   .slot[data-spell="fist"] { --tone: var(--orange); }
   .slot[data-spell="palm"] { --tone: var(--ice); }
+  .slot[data-spell="starfall"] { --tone: var(--gold); }
+  .slot.disabled { opacity: .38; filter: saturate(.4); }
+  .slot.disabled .ring { opacity: .35; }
   .slot.ready { border-color: var(--tone); box-shadow: 0 0 1.1em -0.1em var(--tone); transform: translateY(-.12em); }
   .slot.active { border-color: var(--tone); box-shadow: 0 0 1.6em 0 var(--tone); }
   .slot.cooling .glyph { opacity: .45; }
@@ -101,6 +105,24 @@
   }
   .status .bar { display: inline-block; width: 4.2em; height: .42em; border-radius: 1em; background: rgba(255,255,255,.16); vertical-align: middle; margin-left: .8em; overflow: hidden; }
   .status .bar i { display: block; height: 100%; width: 0; background: var(--ice); transition: width .05s linear; }
+
+  /* ---- 星陨蓄力条 ---- */
+  .charge {
+    position: absolute; left: 50%; bottom: 12.5%; transform: translateX(-50%);
+    width: 34%; height: .55em; border-radius: 1em; overflow: hidden;
+    background: rgba(0,0,0,.55); border: 1px solid rgba(255,214,107,.4);
+    display: none; box-shadow: 0 0 1.2em -0.2em rgba(255,214,107,.6);
+  }
+  .charge.on { display: block; }
+  .charge i {
+    display: block; height: 100%; width: 0;
+    background: linear-gradient(90deg, #b98a2a, #ffd66b 60%, #fff6d0);
+    transition: width .05s linear;
+  }
+  .charge .lab {
+    position: absolute; left: 50%; top: -1.65em; transform: translateX(-50%);
+    font-size: .72em; letter-spacing: .3em; color: var(--gold); white-space: nowrap;
+  }
 
   /* ---- 提示气泡 ---- */
   #toast {
@@ -213,7 +235,13 @@
           <svg class="ring" viewBox="0 0 64 64"><circle class="bg" cx="32" cy="32" r="28"/><circle class="fg" cx="32" cy="32" r="28"/></svg>
           <div class="glyph">🖐</div><div class="nm">霜之新星</div><kbd>3</kbd>
         </div>
+        <div class="slot disabled" data-spell="starfall">
+          <svg class="ring" viewBox="0 0 64 64"><circle class="bg" cx="32" cy="32" r="28"/><circle class="fg" cx="32" cy="32" r="28"/></svg>
+          <div class="glyph">✷</div><div class="nm">星陨</div><kbd>Q</kbd>
+        </div>
       </div>
+
+      <div class="charge" id="chargeBar"><i></i><span class="lab">星 陨 蓄 力</span></div>
 
       <div class="status" id="status">把手放进画面</div>
     </div>
@@ -242,8 +270,11 @@
         <span>🖐 张掌 → 霜之新星</span>
       </div>
       <div class="menu-hints">
+        <span>✷ 双手张掌靠近并保持 → 星陨（或按 <code>Q</code>）</span>
+      </div>
+      <div class="menu-hints">
         <span>保持手势 0.2 秒即施法</span>
-        <span>无摄像头时用 <code>1</code> <code>2</code> <code>3</code></span>
+        <span>无摄像头时用 <code>1</code> <code>2</code> <code>3</code> <code>Q</code></span>
       </div>
     </div>
 

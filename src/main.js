@@ -46,6 +46,10 @@ const GUIDE_CARDS = [
   {
     title: '握拳 → 烈焰冲击',
     desc: '四指握紧 0.2 秒，以掌心为圆心 180px 造成 25 伤害并击退，对着敌人才打得中。张掌则放全场霜之新星。'
+  },
+  {
+    title: '双手张掌靠近 → 星陨',
+    desc: '两只手都张开、掌心相对靠拢到一拳距离并停住；先冻结单手 0.4 秒确认，再蓄力 0.9 秒炸开全场。冷却 8 秒，也可以按 Q。'
   }
 ];
 
@@ -68,7 +72,6 @@ let lastDetectAt = 0;
 let lastCastGlobal = -1e9;
 let intents = [];
 let starting = false;
-let lastMultiHandAlert = -1e9;
 
 /** 渲染层派生状态：最近一次施法（不写进 GameState） */
 const view = { lastCastType: null, lastCastAt: -1e9 };
@@ -88,7 +91,11 @@ let loopCount = 0;
 /** 启动装配。 */
 function boot() {
   vp = createViewport(camera.video);
-  gesture = createGesture({ mapPoint: vp.map });
+  gesture = createGesture({
+    mapPoint: vp.map,
+    // 识别降档后间隔会变化，手势模块的「丢帧」判定要跟着走
+    getDetectInterval: () => (mode === 'camera' && tracker ? tracker.intervalMs() : CONFIG.tracker.detectIntervalMs)
+  });
   skeleton = createSkeleton({ mapPoint: vp.map });
   keyboard = createKeyboard({
     onCast: (intent) => intents.push(intent),
@@ -117,8 +124,8 @@ function boot() {
  * @returns {Promise<void>}
  */
 async function prepareInput() {
-  if (CONFIG.simhand) {
-    sim = createSimHand();
+  if (CONFIG.simhand || CONFIG.simtwo) {
+    sim = createSimHand({ twoHand: CONFIG.simtwo });
     mode = 'sim';
     return;
   }
@@ -227,7 +234,7 @@ function renderGuideCard() {
 
 /**
  * 统一施法入口（手势与键盘共用，含全局 150ms 间隔保护）。
- * @param {'sword'|'fist'|'palm'} type
+ * @param {'sword'|'fist'|'palm'|'starfall'} type
  * @param {{x:number,y:number}} origin
  * @param {'gesture'|'keyboard'} source
  * @param {number} now
@@ -283,20 +290,20 @@ function frame(now) {
     fpsFrames = 0;
   }
 
-  // ---- 识别（分频） ----
-  if (mode !== 'keyboard' && (now - lastDetectAt) >= CONFIG.tracker.detectIntervalMs) {
+  // ---- 识别（分频 + 自适应降档：双手推理更贵时自动放宽间隔，保住渲染帧率） ----
+  const detectInterval = mode === 'camera' && tracker ? tracker.intervalMs() : CONFIG.tracker.detectIntervalMs;
+  if (mode !== 'keyboard' && (now - lastDetectAt) >= detectInterval) {
     lastDetectAt = now;
     if (mode === 'camera' && tracker) lastFrame = tracker.detect(camera.video, now);
     else if (mode === 'sim' && sim) lastFrame = sim.detect(now);
     if (lastFrame) detectMs = lastFrame.detectMs;
-    if (lastFrame && lastFrame.handCount > 1 && now - lastMultiHandAlert > 8000) {
-      lastMultiHandAlert = now;
-      hud.toast('检测到多只手，请一人游戏（只取最可信的一只）');
-    }
   }
 
-  // ---- 手势（每帧调用，heldMs 才平滑） ----
-  const gs = gesture.update(lastFrame, now, dt);
+  // ---- 手势（每帧调用，heldMs 才平滑；gate 用于判断星陨冷却期不冻结单手） ----
+  const gs = gesture.update(lastFrame, now, dt, {
+    starfallCd: G.cooldowns.starfall,
+    recovery: G.recoveryLeft
+  });
 
   // ---- 引导 ----
   if (guide.active) {
@@ -308,6 +315,13 @@ function frame(now) {
 
   // ---- 输入汇聚 → 施法 ----
   if (running) {
+    // 双手：蓄力完成 → 星陨；蓄力被中断 → 4s 半额冷却
+    if (gs.two.fired) tryCast('starfall', gs.two.center, 'gesture', now);
+    if (gs.two.cancelEvent) {
+      G.cooldowns.starfall = Math.max(G.cooldowns.starfall, CONFIG.spell.starfall.cancelCd);
+      fx.chargeCollapse(gs.two.center);
+      hud.toast('星陨蓄力中断 · 冷却 4s');
+    }
     if (gs.fired) tryCast(gs.name, gs.palmCenter, 'gesture', now);
     else if (
       CONFIG.gesture.holdToRepeat &&
@@ -325,6 +339,17 @@ function frame(now) {
   } else {
     intents = [];
   }
+
+  // 双手蓄力视觉：两掌间的光球从 20px 长到 120px
+  fx.setCharge({
+    active: running && gs.two.state === 'charge',
+    x: gs.two.center.x,
+    y: gs.two.center.y,
+    r: 20 + 100 * gs.two.progress,
+    a: gs.two.a,
+    b: gs.two.b,
+    progress: gs.two.progress
+  });
 
   // ---- 战斗逻辑 ----
   if (running && !fx.isHitStopped()) {
@@ -361,7 +386,14 @@ function frame(now) {
   renderMs = renderMs * 0.9 + (performance.now() - r0) * 0.1;
 
   // ---- HUD ----
-  hud.update(G, gs, now, { mode, fps, renderMs, detectMs, stats: gesture.stats });
+  hud.update(G, gs, now, {
+    mode,
+    fps,
+    renderMs,
+    detectMs,
+    intervalMs: detectInterval,
+    stats: gesture.stats
+  });
 }
 
 boot();
@@ -383,7 +415,19 @@ window.__handMagic = {
     phase: G.phase,
     guide: G.guide,
     elapsed: G.elapsed,
-    lastFrame: lastFrame ? { id: lastFrame.id, score: lastFrame.score, handCount: lastFrame.handCount } : null,
+    lastFrame: lastFrame ? { id: lastFrame.id, hands: lastFrame.handCount, scores: lastFrame.hands.map((h) => +h.score.toFixed(2)) } : null,
+    intervalMs: mode === 'camera' && tracker ? tracker.intervalMs() : CONFIG.tracker.detectIntervalMs,
+    detectEma: tracker ? +tracker.getDetectEma().toFixed(1) : 0,
+    two: {
+      state: gesture.state.two.state,
+      frozen: gesture.state.two.frozen,
+      distRatio: +gesture.state.two.distRatio.toFixed(2),
+      holdMs: +gesture.state.two.holdMs.toFixed(0),
+      chargeMs: +gesture.state.two.chargeMs.toFixed(0),
+      paused: gesture.state.two.paused
+    },
+    starfallCd: +G.cooldowns.starfall.toFixed(2),
+    recovery: +G.recoveryLeft.toFixed(2),
     video: camera.video ? {
       w: camera.video.videoWidth,
       h: camera.video.videoHeight,

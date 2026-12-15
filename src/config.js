@@ -36,10 +36,26 @@ export const CONFIG = {
   camera: { width: 1280, height: 720, facing: 'user' },
 
   tracker: {
-    numHands: 1,
+    numHands: 2,                       // 双手术法需要两只手，识别上限固定 2
     delegate: params.get('delegate') || 'GPU', // GPU 失败会自动回落 CPU，也可用 ?delegate=CPU 强制
     detectIntervalMs: num('detect', 33),
-    scoreMin: 0.5
+    scoreMin: 0.5,
+    /**
+     * 识别降档：双手推理约 1.3~2 倍开销，按实测 detectMs 自适应放宽识别间隔。
+     * 目标：detectMs 超过阈值就降频（宁可 20Hz 也不能让渲染掉帧），恢复时回到 33ms。
+     * 用 ?noadapt=1 可关闭。
+     */
+    adaptive: {
+      enabled: !flag('noadapt'),
+      midMs: num('adaptMid', 50),      // detectMs > slowAbove → 50ms（20Hz）
+      slowMs: num('adaptSlow', 66),    // detectMs > slowerAbove → 66ms（15Hz）
+      worstMs: 100,                    // detectMs > worstAbove → 100ms（10Hz，保渲染优先）
+      slowAbove: 22,
+      slowerAbove: 32,
+      worstAbove: 50,
+      recoverBelow: 14,                // detectMs 持续低于该值 → 回 33ms
+      ema: 0.25                        // detectMs 平滑系数
+    }
   },
 
   gesture: {
@@ -56,13 +72,38 @@ export const CONFIG = {
     trailHoldMs: 500,                  // 手丢失后保持上次手势显示的时长
     // 设计稿 2.3「保持连发」与技术方案 6.3「按住只放一次」冲突：
     // 默认按技术方案（false）。设为 true 则冷却结束瞬间手势仍在保持会自动再放。
-    holdToRepeat: flag('repeat')
+    holdToRepeat: flag('repeat'),
+    // 镜像修正：我们传给模型的是摄像头原始帧（未镜像），而 MediaPipe 的左右手标签
+    // 按「镜像自拍」约定给出，因此标签需取反才是玩家真实的左右手。
+    // 玩法不依赖左右手（距离/高度/尺度都是左右无关量），该值只影响 debug 显示与排序兜底。
+    flipHandedness: !flag('nohandflip')
+  },
+
+  /** 双手星陨的空间/时序门槛（设计稿《双手术法设计》1.1 / 2 / 3.2） */
+  twoHand: {
+    confirmMs: 400,        // 合十确认时长
+    freezeDist: 2.2,       // 两掌 ≤2.2×S → 冻结单手（先判双手）
+    enterDist: 1.8,        // 两掌 ≤1.8×S → 计入合十确认
+    exitDist: 2.4,         // >2.4×S → 退出（滞回，防抖）
+    heightAlign: 0.8,      // 两掌垂直差 ≤0.8×S
+    scaleDiff: 0.35,       // 两手尺度 S 相差 ≤35%
+    lostHoldMs: 400        // 单/双手丢失容忍：内计时暂停，超过则中断
   },
 
   spell: {
     sword: { dmg: 10, cd: 0.35, speed: 900, radius: 12 },
     fist: { dmg: 25, cd: 1.2, radius: 180, knock: 120, knockTime: 0.18 },
-    palm: { dmg: 6, cd: 4.0, slow: 0.5, slowMs: 2000 }
+    palm: { dmg: 6, cd: 4.0, slow: 0.5, slowMs: 2000 },
+    // 星陨：45 全场伤害 + 200px 击退；8s 冷却从释放瞬间起算；0.9s 前摇 / 0.25s 后摇；中断罚 4s
+    starfall: {
+      dmg: 45,
+      cd: num('sfcd', 8),
+      knock: 200,
+      knockTime: 0.25,
+      chargeMs: 900,
+      recoveryMs: 250,
+      cancelCd: 4
+    }
   },
 
   enemy: {
@@ -87,15 +128,17 @@ export const CONFIG = {
 
   debug: flag('debug'),
   simhand: flag('simhand'),   // 无摄像头环境的替代验证：合成手部关键点
+  simtwo: flag('simtwo'),     // 合成双手：验证合十/蓄力/中断全流程
   keyonly: flag('keyonly')
 };
 
 /**
- * 三种法术的展示元数据（HUD / 特效共用）。
- * @type {Record<'sword'|'fist'|'palm', {name:string, glyph:string, color:string, key:string}>}
+ * 法术展示元数据（HUD / 特效共用）。
+ * @type {Record<'sword'|'fist'|'palm'|'starfall', {name:string, glyph:string, color:string, key:string}>}
  */
 export const SPELL_META = {
   sword: { name: '奥术飞弹', glyph: '☝', color: '#c39bff', key: '1' },
   fist: { name: '烈焰冲击', glyph: '✊', color: '#ff9a3d', key: '2' },
-  palm: { name: '霜之新星', glyph: '🖐', color: '#7fe3ff', key: '3' }
+  palm: { name: '霜之新星', glyph: '🖐', color: '#7fe3ff', key: '3' },
+  starfall: { name: '星陨', glyph: '✷', color: '#ffd66b', key: 'Q' }
 };
